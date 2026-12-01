@@ -71,3 +71,13 @@ Durante el desarrollo del proyecto surgieron varios retos técnicos propios de t
    * *Solución:* Se envolvieron estos componentes en bloques `try / except TypeError` que recurren automáticamente al parámetro clásico `use_container_width=True`.
 
 ---
+## 🖥️ 4. Estructura de Pestañas para la Demostración
+
+1. **🏠 Inicio:** Resumen ejecutivo del catálogo (total de géneros, artistas y álbumes), muestra de 10 canciones y auditoría técnica de columnas y valores nulos.
+2. **📋 Datos:** Tabla dinámica conectada a los filtros laterales, selector de columnas extra (*valence, tempo, acousticness, etc.*) y tabla **Top 10 por popularidad**.
+3. **➕ Agregar canción:** Formulario con validaciones de campos obligatorios para insertar nuevos registros al catálogo.
+4. **✏️ Consultar y modificar:** Buscador instantáneo que carga la ficha de cualquier canción y permite editar sus atributos numéricos y de texto.
+5. **🎧 Biblioteca:** Módulo central de estructuras de datos con reproductor Spotify embebido, gestión de Playlists, Pila de historial, Cola de reproducción y recorrido por Nodos.
+6. **📈 Estadísticas:** KPIs filtrados, gráfico de barras horizontales con Matplotlib (Top 10 géneros más populares), resumen estadístico y matriz de correlación.
+
+---
