@@ -81,3 +81,16 @@ Durante el desarrollo del proyecto surgieron varios retos técnicos propios de t
 6. **📈 Estadísticas:** KPIs filtrados, gráfico de barras horizontales con Matplotlib (Top 10 géneros más populares), resumen estadístico y matriz de correlación.
 
 ---
+## 🚀 5. Instalación y Ejecución
+
+```bash
+# 1. Instalar las librerías necesarias
+pip install streamlit pandas matplotlib
+
+# 2. Verificar que 'spotify.csv' esté en la misma carpeta que el script:
+# 📁 carpeta_proyecto/
+# ├── Reproductor analitico.py
+# └── spotify.csv
+
+# 3. Ejecutar el programa (abre automáticamente http://localhost:8501)
+python "Reproductor analitico.py"
