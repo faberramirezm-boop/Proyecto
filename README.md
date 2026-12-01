@@ -46,4 +46,28 @@ El archivo `Reproductor analitico.py` está diseñado en cinco capas lógicas qu
 | **Cola** | Clase `Cola` | **FIFO** (*Primero en entrar, primero en salir*) | Gestiona la **Cola de reproducción**. Las canciones pendientes se añaden al final (`encolar()`). Al pulsar *"Reproducir siguiente"*, `desencolar()` extrae la primera canción en espera, la envía al reproductor y la apila en el historial. |
 | **Lista Enlazada** | Clases `NodoLista` y `ListaEnlazada` | Nodos enlazados por punteros (`siguiente`) | Espeja el contenido de cada playlist en nodos independientes. Permite recorrer la secuencia desde `self.cabeza` hasta `None`, mostrando visualmente el encadenamiento (`Nodo 1 → Nodo 2...`). |
 
+## 🚧 3. Dificultades Presentadas y Soluciones Técnicas
+
+Durante el desarrollo del proyecto surgieron varios retos técnicos propios de trabajar con interfaces web reactivas y grandes volúmenes de datos:
+
+1. **La naturaleza *stateless* (sin memoria) de Streamlit:**
+   * *Problema:* En Streamlit, cada clic en un botón vuelve a ejecutar todo el script de arriba abajo, lo que borraba las playlists, vaciaba la pila del historial y reiniciaba los cambios hechos al CSV.
+   * *Solución:* Se encapsuló tanto el `DataFrame` como las instancias de `Pila`, `Cola`, `ListaEnlazada` y el diccionario de playlists dentro de `st.session_state`, garantizando persistencia durante toda la sesión del usuario.
+
+2. **Sincronización entre Playlists (Listas) y Listas Enlazadas:**
+   * *Problema:* Al crear nuevas playlists dinámicamente o eliminar la última canción, la lista nativa de Python y la `ListaEnlazada` podían quedar desincronizadas.
+   * *Solución:* Se implementó un bloque de verificación en cada ciclo de ejecución que crea automáticamente una instancia `ListaEnlazada` para cualquier playlist nueva y ejecuta en paralelo las operaciones de inserción (`append` / `agregar`) y borrado (`pop` / `quitar_ultimo`).
+
+3. **Colisión de nombres y rendimiento con miles de registros:**
+   * *Problema:* Datasets de Spotify contienen decenas de miles de canciones y múltiples versiones con el mismo nombre y artista, lo que confundía a los menús desplegables (`selectbox`) y ralentizaba el navegador.
+   * *Solución:* Se limitaron las vistas tabulares a 1,000 filas y los selectores de búsqueda a 30–50 coincidencias. Además, si dos canciones comparten nombre y artista en la biblioteca, el sistema concatena automáticamente su `track_id` entre paréntesis para desambiguarlas.
+
+4. **Bloqueos y tiempos de espera al consultar carátulas de Spotify:**
+   * *Problema:* Consultar Spotify en cada recarga de pantalla hacía lenta la interfaz, y las canciones agregadas manualmente (`nuevo_...`) generaban errores al no existir en Spotify.
+   * *Solución:* Se implementó caché de 24 horas (`@st.cache_data`), manejo controlado de excepciones de red (`URLError`, `TimeoutError`) y un respaldo visual informativo cuando una canción no posee portada disponible.
+
+5. **Compatibilidad entre versiones de Streamlit:**
+   * *Problema:* Parámetros modernos de ancho en tablas y botones (`width="stretch"`) arrojaban `TypeError` en entornos con versiones anteriores de la librería.
+   * *Solución:* Se envolvieron estos componentes en bloques `try / except TypeError` que recurren automáticamente al parámetro clásico `use_container_width=True`.
+
 ---
