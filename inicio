@@ -1,386 +1,436 @@
-# ============================================================
-# 1. IMPORTACIÓN DE LIBRERÍAS
-# ============================================================
-
-import os
-import sys
-import subprocess
+import base64
 import json
-import urllib.request
+import os
+import subprocess
+import sys
 import urllib.error
 import urllib.parse
+import urllib.request
+from collections import deque
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Deque, Dict, Iterable, List, Optional, Tuple
+from uuid import uuid4
 
 import pandas as pd
-import matplotlib.pyplot as plt
 import streamlit as st
 
-from streamlit.runtime import exists
+try:
+    import plotly.express as px
+    PLOTLY_DISPONIBLE = True
+except ImportError:
+    PLOTLY_DISPONIBLE = False
 
+BASE_DIR = Path(__file__).resolve().parent
 
-# ============================================================
-# 2. CONFIGURACIÓN GENERAL DEL PROGRAMA
-# ============================================================
+RUTA_CSV = BASE_DIR / "spotify.csv"
 
-# 2.1. Ubicación de los archivos
-CARPETA = os.path.dirname(os.path.abspath(__file__))
+RUTA_GUARDADO = BASE_DIR / "spotify_modificado.csv"
 
-RUTA_CSV = os.path.join(CARPETA, "spotify.csv")
-RUTA_GUARDADO = os.path.join(CARPETA, "spotify_modificado.csv")
+APP_NAME = "Reproductor de Música"
+APP_ICON = "🎵"
 
+FILAS_POR_PAGINA = 50
 
-# 2.2. Inicio de Streamlit
-# Permite ejecutar el archivo directamente con Python.
-if not exists():
-    subprocess.run([
-        sys.executable,
-        "-m",
-        "streamlit",
-        "run",
-        os.path.abspath(__file__),
-        "--theme.base", "dark",
-        "--theme.primaryColor", "#05AC40",
-        "--theme.backgroundColor", "#230258",
-        "--theme.secondaryBackgroundColor", "#393006",
-        "--theme.textColor", "#f5f5f7"
-    ], cwd=CARPETA)
+MAX_RESULTADOS_SELECTOR = 50
 
-    sys.exit()
+SPOTIFY_CACHE_TTL = 86400
 
+SPOTIFY_SEARCH_CACHE_TTL = 900
+SPOTIFY_TOKEN_CACHE_TTL = 3300
 
-# 2.3. Configuración de la página
-st.set_page_config(
-    page_title="Explorador de Música",
-    page_icon="🎵",
-    layout="wide"
-)
+SPOTIFY_SEARCH_PAGE_SIZE = 10
 
+SPOTIFY_ARTIST_ALBUMS_PAGE_SIZE = 10
 
-# 2.4. Columnas numéricas del dataset
-COLUMNAS_NUM = [
-    "popularity", "danceability", "energy", "loudness",
-    "speechiness", "acousticness", "instrumentalness",
-    "liveness", "valence", "tempo", "duration_ms"
-]
+SPOTIFY_ALBUM_TRACKS_PAGE_SIZE = 50
 
+SPOTIFY_SEARCH_MAX_OFFSET = 1000
 
-# 2.5. Columnas principales de las tablas
-COLS_VISTA = [
-    "track_name", "artists", "album_name",
-    "track_genre", "popularity"
-]
+SPOTIFY_MARKET = "CO"
 
+COLUMNA_ORIGEN = "origen_catalogo"
+COLUMNA_SPOTIFY_URL = "spotify_url"
+COLUMNA_PORTADA = "album_image_url"
 
-# ============================================================
-# 3. DISEÑO VISUAL
-# ============================================================
+MAX_HISTORIAL = 100
 
-# Todo el diseño visual se controla desde este bloque CSS.
-# Cada subsección modifica una parte específica de la interfaz.
+COLORS = {
+    "primary": "#1DB954",
+    "primary_soft": "rgba(29, 185, 84, 0.20)",
+    "background_start": "#10142E",
+    "background_middle": "#241B4B",
+    "background_end": "#103B72",
+    "card": "rgba(255, 255, 255, 0.07)",
+    "card_border": "rgba(255, 255, 255, 0.12)",
+    "text": "#F5F5F7",
+    "muted": "#A8B0C0",
+}
 
-st.markdown("""
-<style>
-
-    /* --------------------------------------------------------
-       3.1. FONDO PRINCIPAL DE LA APLICACIÓN
-       -------------------------------------------------------- */
-
-    .stApp {
-        background: linear-gradient(
-            135deg,
-            #14155f 20%,
-            #2a1f4d 55%,
-            #10399a 100%
-        );
-        background-attachment: fixed;
-    }
-
-
-    /* --------------------------------------------------------
-       3.2. ENCABEZADO SUPERIOR
-       -------------------------------------------------------- */
-
-    [data-testid="stHeader"] {
-        background: transparent;
-    }
-
-
-    /* --------------------------------------------------------
-       3.3. BARRA LATERAL (SIDEBAR)
-       -------------------------------------------------------- */
-
-    [data-testid="stSidebar"] {
-        background: rgba(20, 18, 31, 0.88);
-        border-right: 1px solid rgba(200, 255, 155, 0.08);
-    }
-
-
-    /* --------------------------------------------------------
-       3.4. MÉTRICAS
-       -------------------------------------------------------- */
-
-    [data-testid="stMetric"] {
-        background: rgba(255, 255, 255, 0.06);
-        border: 1px solid rgba(255, 255, 255, 0.10);
-        border-radius: 14px;
-        padding: 14px 18px;
-    }
-
-    /* Color del valor numérico de las métricas */
-    [data-testid="stMetricValue"] {
-        color: #9ED29B;
-    }
-
-
-    /* --------------------------------------------------------
-       3.5. PESTAÑAS DE NAVEGACIÓN
-       -------------------------------------------------------- */
-
-    /* Espacio entre las pestañas */
-    .stTabs [data-baseweb="tab-list"] {
-        gap: 8px;
-    }
-
-    /* Apariencia de cada pestaña */
-    .stTabs [data-baseweb="tab"] {
-        background: rgba(255, 255, 255, 0.05);
-        border-radius: 10px 10px 0 0;
-        padding: 8px 18px;
-    }
-
-    /* Apariencia de la pestaña seleccionada */
-    .stTabs [aria-selected="true"] {
-        background: rgba(29, 185, 84, 0.25);
-    }
-
-
-    /* --------------------------------------------------------
-       3.6. CONTENEDOR PRINCIPAL
-       -------------------------------------------------------- */
-
-    .block-container {
-        padding-top: 2rem;
-        max-width: 1300px;
-    }
-
-
-    /* --------------------------------------------------------
-       3.7. ELEMENTOS QUE SE OCULTAN
-       -------------------------------------------------------- */
-
-    /* Ocultar el menú principal y el pie de página */
-    #MainMenu,
-    footer {
-        visibility: hidden;
-    }
-
-</style>
-""", unsafe_allow_html=True)
-
-
-
-
-# ============================================================
-# 3.8. FUNCIONES PARA PORTADAS Y REPRODUCTOR DE SPOTIFY
-# ============================================================
-
-@st.cache_data(ttl=86400, show_spinner=False)
-def obtener_informacion_spotify(track_id):
-    """
-    Consulta Spotify oEmbed para obtener la portada de una canción.
-    No necesita una clave API. Requiere conexión a Internet.
-    Si Spotify no responde o el ID no existe, devuelve None.
-    """
-
-    if not track_id:
-        return None
-
-    url_cancion = f"https://open.spotify.com/track/{track_id}"
-    url_consulta = (
-        "https://open.spotify.com/oembed?url="
-        + urllib.parse.quote(url_cancion, safe="")
-    )
+def ejecutar_streamlit_si_es_necesario() -> None:
 
     try:
-        solicitud = urllib.request.Request(
-            url_consulta,
-            headers={"User-Agent": "Mozilla/5.0"}
+        from streamlit.runtime import exists
+    except ImportError:
+        return
+
+    if not exists():
+        subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "streamlit",
+                "run",
+                str(Path(__file__).resolve()),
+                "--theme.base", "dark",
+                "--theme.primaryColor", COLORS["primary"],
+                "--theme.backgroundColor", COLORS["background_start"],
+                "--theme.secondaryBackgroundColor", COLORS["background_middle"],
+                "--theme.textColor", COLORS["text"],
+            ],
+            cwd=str(BASE_DIR),
+            check=False,
         )
-
-        with urllib.request.urlopen(solicitud, timeout=8) as respuesta:
-            informacion = json.loads(respuesta.read().decode("utf-8"))
-
-        return informacion
-
-    except (urllib.error.URLError, TimeoutError, ValueError, OSError):
-        return None
+        raise SystemExit
 
 
-# ============================================================
-# 4. ESTRUCTURAS DE DATOS
-# ============================================================
+ejecutar_streamlit_si_es_necesario()
 
-# En esta versión se implementan cuatro estructuras:
-# - Listas: guardar canciones dentro de playlists.
-# - Pilas: registrar el historial de canciones consultadas.
-# - Colas: organizar canciones pendientes de reproducción.
-# - Listas enlazadas: recorrer canciones mediante nodos.
+st.set_page_config(
+    page_title=APP_NAME,
+    page_icon=APP_ICON,
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Columnas numéricas que se utilizan en estadísticas y filtros.
+COLUMNAS_NUM = [
+    "popularity",
+    "danceability",
+    "energy",
+    "loudness",
+    "speechiness",
+    "acousticness",
+    "instrumentalness",
+    "liveness",
+    "valence",
+    "tempo",
+    "duration_ms",
+]
+
+# Columnas principales para tablas compactas.
+COLS_VISTA = [
+    "track_name",
+    "artists",
+    "album_name",
+    "track_genre",
+    "popularity",
+]
+
+# Columnas mínimas que la aplicación necesita para funcionar.
+COLUMNAS_REQUERIDAS = [
+    "track_id",
+    "track_name",
+    "artists",
+    "album_name",
+    "track_genre",
+    "popularity",
+    "explicit",
+    "danceability",
+    "energy",
+]
+
+def aplicar_estilos() -> None:
+    """
+    Inyecta el CSS principal de la aplicación.
+
+    Mantener los estilos en una sola función permite modificar
+    el aspecto visual sin buscar CSS repartido por todo el programa.
+    """
+    st.markdown(
+        f"""
+        <style>
+            /* ==================================================
+               FONDO GENERAL
+               ================================================== */
+            .stApp {{
+                background: linear-gradient(
+                    135deg,
+                    {COLORS["background_start"]} 0%,
+                    {COLORS["background_middle"]} 52%,
+                    {COLORS["background_end"]} 100%
+                );
+                background-attachment: fixed;
+            }}
+
+            /* ==================================================
+               HEADER
+               ================================================== */
+            [data-testid="stHeader"] {{
+                background: transparent;
+            }}
+
+            /* ==================================================
+               SIDEBAR
+               ================================================== */
+            [data-testid="stSidebar"] {{
+                background: rgba(12, 14, 27, 0.92);
+                border-right: 1px solid {COLORS["card_border"]};
+            }}
+
+            /* ==================================================
+               CONTENEDOR PRINCIPAL
+               ================================================== */
+            .block-container {{
+                max-width: 1450px;
+                padding-top: 2rem;
+                padding-bottom: 4rem;
+            }}
+
+            /* ==================================================
+               MÉTRICAS
+               ================================================== */
+            [data-testid="stMetric"] {{
+                background: {COLORS["card"]};
+                border: 1px solid {COLORS["card_border"]};
+                border-radius: 16px;
+                padding: 14px 18px;
+                backdrop-filter: blur(8px);
+            }}
+
+            [data-testid="stMetricValue"] {{
+                color: #9FE6B0;
+            }}
+
+            /* ==================================================
+               PESTAÑAS
+               ================================================== */
+            .stTabs [data-baseweb="tab-list"] {{
+                gap: 8px;
+            }}
+
+            .stTabs [data-baseweb="tab"] {{
+                border-radius: 12px 12px 0 0;
+                padding: 9px 18px;
+                background: rgba(255,255,255,0.04);
+            }}
+
+            .stTabs [aria-selected="true"] {{
+                background: {COLORS["primary_soft"]};
+            }}
+
+            /* ==================================================
+               TARJETAS PERSONALIZADAS
+               ================================================== */
+            .music-card {{
+                background: {COLORS["card"]};
+                border: 1px solid {COLORS["card_border"]};
+                border-radius: 18px;
+                padding: 20px;
+                margin: 8px 0;
+                backdrop-filter: blur(10px);
+            }}
+
+            .music-title {{
+                font-size: 1.25rem;
+                font-weight: 700;
+                margin-bottom: 4px;
+            }}
+
+            .music-subtitle {{
+                color: {COLORS["muted"]};
+                margin-bottom: 10px;
+            }}
+
+            .badge {{
+                display: inline-block;
+                padding: 4px 9px;
+                border-radius: 999px;
+                background: {COLORS["primary_soft"]};
+                color: #B9F5C8;
+                margin-right: 5px;
+                font-size: 0.82rem;
+            }}
+
+            /* ==================================================
+               OCULTAR ELEMENTOS VISUALES NO NECESARIOS
+               ================================================== */
+            #MainMenu,
+            footer {{
+                visibility: hidden;
+            }}
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
 
 
-# ------------------------------------------------------------
-# 4.1. LISTAS
-# ------------------------------------------------------------
-
-# Una lista permite almacenar varios elementos en un mismo lugar.
-# En este proyecto, cada playlist será una lista de canciones.
-# Las operaciones principales serán append(), remove() y len().
-
-
-# ------------------------------------------------------------
-# 4.2. PILAS
-# ------------------------------------------------------------
+aplicar_estilos()
 
 class Pila:
+    """
+    Implementación de una pila LIFO.
 
-    def __init__(self):
-        # La lista interna almacenará los elementos de la pila.
-        self.elementos = []
+    LIFO significa:
+        Last In, First Out.
 
-    def apilar(self, elemento):
-        # Agrega un elemento en la parte superior de la pila.
+    El último elemento agregado es el primero que se retira.
+
+    Complejidad:
+        apilar     -> O(1)
+        desapilar  -> O(1)
+        cima       -> O(1)
+
+    En esta aplicación la pila representa el historial.
+    """
+
+    def __init__(self, max_size: Optional[int] = None) -> None:
+        """Inicializa la pila y, opcionalmente, su límite."""
+        self.elementos: List[str] = []
+        self.max_size = max_size
+
+    def apilar(self, elemento: str) -> None:
+        """Agrega un elemento en la cima de la pila."""
         self.elementos.append(elemento)
 
-    def desapilar(self):
-        # Retira y devuelve el último elemento agregado.
-        if not self.esta_vacia():
-            return self.elementos.pop()
-        return None
+        if self.max_size is not None:
+            exceso = len(self.elementos) - self.max_size
+            if exceso > 0:
+                del self.elementos[:exceso]
 
-    def cima(self):
-        # Consulta el último elemento sin retirarlo.
-        if not self.esta_vacia():
-            return self.elementos[-1]
-        return None
+    def desapilar(self) -> Optional[str]:
+        """Retira y devuelve el elemento más reciente."""
+        if self.esta_vacia():
+            return None
+        return self.elementos.pop()
 
-    def esta_vacia(self):
-        return len(self.elementos) == 0
+    def cima(self) -> Optional[str]:
+        """Devuelve el elemento más reciente sin eliminarlo."""
+        if self.esta_vacia():
+            return None
+        return self.elementos[-1]
 
-    def mostrar(self):
-        # Devuelve los elementos desde el más reciente al más antiguo.
-        return self.elementos[::-1]
+    def esta_vacia(self) -> bool:
+        """Indica si la pila no contiene elementos."""
+        return not self.elementos
 
+    def mostrar(self) -> List[str]:
+        """Devuelve los elementos del más reciente al más antiguo."""
+        return list(reversed(self.elementos))
 
-# ------------------------------------------------------------
-# 4.3. COLAS
-# ------------------------------------------------------------
 
 class Cola:
+    
+    def __init__(self) -> None:
+        """Inicializa una cola vacía."""
+        self.elementos: Deque[str] = deque()
 
-    def __init__(self):
-        # La lista interna almacenará los elementos de la cola.
-        self.elementos = []
-
-    def encolar(self, elemento):
-        # Agrega un elemento al final de la cola.
+    def encolar(self, elemento: str) -> None:
+        """Agrega un elemento al final de la cola."""
         self.elementos.append(elemento)
 
-    def desencolar(self):
-        # Retira y devuelve el primer elemento que llegó.
-        if not self.esta_vacia():
-            return self.elementos.pop(0)
-        return None
+    def desencolar(self) -> Optional[str]:
+        """Retira y devuelve el primer elemento de la cola."""
+        if self.esta_vacia():
+            return None
+        return self.elementos.popleft()
 
-    def frente(self):
-        # Consulta el primer elemento sin retirarlo.
-        if not self.esta_vacia():
-            return self.elementos[0]
-        return None
+    def frente(self) -> Optional[str]:
+        """Devuelve el primer elemento sin eliminarlo."""
+        if self.esta_vacia():
+            return None
+        return self.elementos[0]
 
-    def esta_vacia(self):
-        return len(self.elementos) == 0
+    def esta_vacia(self) -> bool:
+        """Indica si la cola está vacía."""
+        return not self.elementos
 
-    def mostrar(self):
-        return self.elementos.copy()
-
-
-# ------------------------------------------------------------
-# 4.4. LISTAS ENLAZADAS
-# ------------------------------------------------------------
-
-# Una lista enlazada está formada por nodos.
-# Cada nodo guarda una canción y una referencia al siguiente nodo.
+    def mostrar(self) -> List[str]:
+        """Devuelve una copia de los elementos en orden FIFO."""
+        return list(self.elementos)
 
 
 class NodoLista:
-
-    def __init__(self, dato):
-        self.dato = dato
-        self.siguiente = None
+  
+    def __init__(self, track_id: str) -> None:
+        """Crea un nodo con un identificador de canción."""
+        self.track_id = track_id
+        self.siguiente: Optional["NodoLista"] = None
 
 
 class ListaEnlazada:
+   
+    def __init__(self) -> None:
+        """Inicializa una lista enlazada vacía."""
+        self.cabeza: Optional[NodoLista] = None
+        self.cola: Optional[NodoLista] = None
+        self.longitud = 0
 
-    def __init__(self):
-        self.cabeza = None
-
-    def agregar(self, dato):
-        nuevo_nodo = NodoLista(dato)
+    def agregar(self, track_id: str) -> None:
+        """Agrega un track_id al final de la lista."""
+        nuevo = NodoLista(track_id)
 
         if self.cabeza is None:
-            self.cabeza = nuevo_nodo
+            self.cabeza = nuevo
+            self.cola = nuevo
         else:
-            actual = self.cabeza
+            assert self.cola is not None
+            self.cola.siguiente = nuevo
+            self.cola = nuevo
 
-            while actual.siguiente is not None:
-                actual = actual.siguiente
+        self.longitud += 1
 
-            actual.siguiente = nuevo_nodo
-
-    def quitar_ultimo(self):
+    def quitar_ultimo(self) -> Optional[str]:
+      
         if self.cabeza is None:
             return None
 
         if self.cabeza.siguiente is None:
-            dato = self.cabeza.dato
+            track_id = self.cabeza.track_id
             self.cabeza = None
-            return dato
+            self.cola = None
+            self.longitud = 0
+            return track_id
 
         actual = self.cabeza
 
-        while actual.siguiente.siguiente is not None:
+        while actual.siguiente is not None and actual.siguiente.siguiente is not None:
             actual = actual.siguiente
 
-        dato = actual.siguiente.dato
+        assert actual.siguiente is not None
+
+        track_id = actual.siguiente.track_id
         actual.siguiente = None
-        return dato
+        self.cola = actual
+        self.longitud -= 1
 
-    def buscar(self, track_id):
+        return track_id
+
+    def contiene(self, track_id: str) -> bool:
+        """Comprueba si el identificador existe en la lista."""
         actual = self.cabeza
 
         while actual is not None:
-            if actual.dato["track_id"] == track_id:
-                return actual.dato
-
+            if actual.track_id == track_id:
+                return True
             actual = actual.siguiente
 
-        return None
+        return False
 
-    def mostrar(self):
-        canciones = []
+    def mostrar(self) -> List[str]:
+        """Devuelve todos los track_id en el orden de la lista."""
+        resultado: List[str] = []
         actual = self.cabeza
 
         while actual is not None:
-            canciones.append(actual.dato)
+            resultado.append(actual.track_id)
             actual = actual.siguiente
 
-        return canciones
+        return resultado
 
-    def esta_vacia(self):
+    def esta_vacia(self) -> bool:
+        """Indica si la lista no tiene nodos."""
         return self.cabeza is None
-
-
-# ============================================================
-# 5. CONFIGURACIÓN DE COLUMNAS DE LAS TABLAS
-# ============================================================
 
 CONFIG_COLS = {
     "track_name": st.column_config.TextColumn("Canción"),
@@ -388,146 +438,2824 @@ CONFIG_COLS = {
     "album_name": st.column_config.TextColumn("Álbum"),
     "track_genre": st.column_config.TextColumn("Género"),
     "popularity": st.column_config.ProgressColumn(
-        "Popularidad", min_value=0, max_value=100, format="%d"
+        "Popularidad",
+        min_value=0,
+        max_value=100,
+        format="%d",
     ),
     "explicit": st.column_config.CheckboxColumn("Explícita"),
-    "danceability": st.column_config.NumberColumn("Danceability", format="%.2f"),
-    "energy": st.column_config.NumberColumn("Energy", format="%.2f"),
-    "valence": st.column_config.NumberColumn("Valence", format="%.2f"),
-    "speechiness": st.column_config.NumberColumn("Speechiness", format="%.2f"),
-    "acousticness": st.column_config.NumberColumn("Acousticness", format="%.2f"),
-    "instrumentalness": st.column_config.NumberColumn("Instrumentalness", format="%.2f"),
-    "liveness": st.column_config.NumberColumn("Liveness", format="%.2f"),
-    "loudness": st.column_config.NumberColumn("Loudness (dB)", format="%.1f"),
-    "tempo": st.column_config.NumberColumn("Tempo (BPM)", format="%.0f"),
-    "duration_ms": st.column_config.NumberColumn("Duración (ms)", format="%d"),
+    "danceability": st.column_config.NumberColumn(
+        "Danceability",
+        format="%.2f",
+    ),
+    "energy": st.column_config.NumberColumn(
+        "Energy",
+        format="%.2f",
+    ),
+    "valence": st.column_config.NumberColumn(
+        "Valence",
+        format="%.2f",
+    ),
+    "speechiness": st.column_config.NumberColumn(
+        "Speechiness",
+        format="%.2f",
+    ),
+    "acousticness": st.column_config.NumberColumn(
+        "Acousticness",
+        format="%.2f",
+    ),
+    "instrumentalness": st.column_config.NumberColumn(
+        "Instrumentalness",
+        format="%.2f",
+    ),
+    "liveness": st.column_config.NumberColumn(
+        "Liveness",
+        format="%.2f",
+    ),
+    "loudness": st.column_config.NumberColumn(
+        "Loudness (dB)",
+        format="%.1f",
+    ),
+    "tempo": st.column_config.NumberColumn(
+        "Tempo (BPM)",
+        format="%.0f",
+    ),
+    "duration_ms": st.column_config.NumberColumn(
+        "Duración (ms)",
+        format="%d",
+    ),
+    COLUMNA_ORIGEN: st.column_config.TextColumn("Origen"),
+    COLUMNA_SPOTIFY_URL: st.column_config.LinkColumn("Spotify"),
+    COLUMNA_PORTADA: st.column_config.LinkColumn("Portada"),
 }
 
+@dataclass
+class Filtros:
 
-# ============================================================
-# 6. FUNCIONES AUXILIARES PARA MOSTRAR INFORMACIÓN
-# ============================================================
+    texto: str = ""
+    generos: Tuple[str, ...] = ()
+    explicit: str = "Todas"
+    popularity: Tuple[int, int] = (0, 100)
+    danceability: Tuple[float, float] = (0.0, 1.0)
+    energy: Tuple[float, float] = (0.0, 1.0)
 
-def mostrar_tabla(datos, columnas=None):
-    """Muestra una tabla sin índice y solo con las columnas solicitadas."""
 
-    columnas = [c for c in (columnas or COLS_VISTA) if c in datos.columns]
-    config = {c: CONFIG_COLS[c] for c in columnas if c in CONFIG_COLS}
+@st.cache_data(show_spinner=False)
+def leer_csv(ruta: str) -> pd.DataFrame:
 
-    try:
-        st.dataframe(
-            datos[columnas],
-            column_config=config,
-            hide_index=True,
-            width="stretch"
+    return pd.read_csv(ruta)
+
+
+def optimizar_tipos(df: pd.DataFrame) -> pd.DataFrame:
+
+    resultado = df.copy()
+
+    for columna in ["track_genre"]:
+        if columna in resultado.columns:
+            resultado[columna] = resultado[columna].astype("category")
+
+    if "popularity" in resultado.columns:
+        resultado["popularity"] = pd.to_numeric(
+            resultado["popularity"],
+            errors="coerce",
+        ).fillna(0).clip(0, 100).astype("int16")
+
+    if "explicit" in resultado.columns:
+        resultado["explicit"] = (
+            resultado["explicit"]
+            .fillna(False)
+            .astype(bool)
         )
-    except TypeError:  # Compatibilidad con versiones antiguas de Streamlit
-        st.dataframe(
-            datos[columnas],
-            column_config=config,
-            hide_index=True,
-            use_container_width=True
+
+    columnas_float = [
+        "danceability",
+        "energy",
+        "loudness",
+        "speechiness",
+        "acousticness",
+        "instrumentalness",
+        "liveness",
+        "valence",
+        "tempo",
+    ]
+
+    for columna in columnas_float:
+        if columna in resultado.columns:
+            resultado[columna] = pd.to_numeric(
+                resultado[columna],
+                errors="coerce",
+            ).astype("float32")
+
+    if "duration_ms" in resultado.columns:
+        resultado["duration_ms"] = pd.to_numeric(
+            resultado["duration_ms"],
+            errors="coerce",
+        ).astype("Int64")
+
+    return resultado
+
+
+def validar_dataset(df: pd.DataFrame) -> Tuple[bool, List[str]]:
+
+    errores: List[str] = []
+
+    faltantes = [
+        columna
+        for columna in COLUMNAS_REQUERIDAS
+        if columna not in df.columns
+    ]
+
+    if faltantes:
+        errores.append(
+            "Faltan columnas obligatorias: " + ", ".join(faltantes)
         )
 
+      return not errores, errores
 
-# ============================================================
-# 7. CARGA Y LIMPIEZA DE DATOS
-# ============================================================
+@st.cache_data(show_spinner=False)
+def cargar_datos_desde_archivo(ruta_original: str, ruta_guardado: str) -> pd.DataFrame:
 
-# 7.1. Función para cargar el dataset
-def cargar_datos():
+    ruta = Path(ruta_guardado) if Path(ruta_guardado).exists() else Path(ruta_original)
 
-    # Comprobar qué archivo existe
-    if os.path.exists(RUTA_GUARDADO):
-        ruta = RUTA_GUARDADO
+    if not ruta.exists():
+        raise FileNotFoundError(
+            f"No se encontró el archivo de datos: {ruta}"
+        )
 
-    elif os.path.exists(RUTA_CSV):
-        ruta = RUTA_CSV
+    df = leer_csv(str(ruta))
 
-    else:
-        st.error("No se encontró el archivo spotify.csv")
-        st.stop()
-
-    # Leer el archivo CSV
-    df = pd.read_csv(ruta)
-
-    # 7.2. Eliminar columna innecesaria
     if "Unnamed: 0" in df.columns:
         df = df.drop(columns=["Unnamed: 0"])
 
-    # 7.3. Comprobar que existan las columnas necesarias
-    columnas_requeridas = [
-        "track_id",
+    es_valido, errores = validar_dataset(df)
+
+    if not es_valido:
+        raise ValueError("\n".join(errores))
+
+    df = df.dropna(
+        subset=["track_id", "track_name", "artists", "album_name"]
+    )
+
+    df = df.drop_duplicates(
+        subset="track_id",
+        keep="first",
+    )
+
+    if COLUMNA_ORIGEN not in df.columns:
+        df[COLUMNA_ORIGEN] = "CSV local"
+    else:
+        df[COLUMNA_ORIGEN] = (
+            df[COLUMNA_ORIGEN]
+            .fillna("CSV local")
+            .astype(str)
+            .str.strip()
+        )
+
+    if COLUMNA_SPOTIFY_URL not in df.columns:
+        df[COLUMNA_SPOTIFY_URL] = (
+            "https://open.spotify.com/track/"
+            + df["track_id"].astype(str)
+        )
+
+    if COLUMNA_PORTADA not in df.columns:
+        df[COLUMNA_PORTADA] = ""
+
+    # Normalizamos espacios en las columnas de texto principales.
+    for columna in [
         "track_name",
         "artists",
         "album_name",
         "track_genre",
-        "popularity",
-        "explicit",
-        "danceability",
-        "energy"
-    ]
+    ]:
+        if columna in df.columns:
+            df[columna] = df[columna].astype(str).str.strip()
 
-    for columna in columnas_requeridas:
-        if columna not in df.columns:
-            st.error(f"Falta la columna necesaria: {columna}")
-            st.stop()
+    df = optimizar_tipos(df)
 
-    # 7.4. Eliminar registros sin información principal
-    df = df.dropna(
-        subset=["track_name", "artists", "album_name"]
+    return df.reset_index(drop=True)
+
+
+def cargar_datos() -> pd.DataFrame:
+
+    try:
+        return cargar_datos_desde_archivo(
+            str(RUTA_CSV),
+            str(RUTA_GUARDADO),
+        )
+    except Exception as error:
+        st.error("No se pudo cargar el dataset.")
+        st.exception(error)
+        st.stop()
+
+
+def guardar_datos(df: pd.DataFrame) -> bool:
+ 
+    temporal = RUTA_GUARDADO.with_suffix(".tmp.csv")
+
+    try:
+        df.to_csv(temporal, index=False)
+        os.replace(temporal, RUTA_GUARDADO)
+
+        # Invalidamos las cachés que dependen del contenido del archivo.
+        cargar_datos_desde_archivo.clear()
+        leer_csv.clear()
+
+        return True
+
+    except Exception as error:
+        if temporal.exists():
+            temporal.unlink(missing_ok=True)
+
+        st.error("No se pudieron guardar los cambios.")
+        st.exception(error)
+        return False
+
+def aplicar_filtros(df: pd.DataFrame, filtros: Filtros) -> pd.DataFrame:
+
+    mascara = pd.Series(True, index=df.index)
+
+    mascara &= df["popularity"].between(
+        filtros.popularity[0],
+        filtros.popularity[1],
     )
 
-    # 7.5. Eliminar canciones con identificadores repetidos
-    df = df.drop_duplicates(subset="track_id")
+    mascara &= df["danceability"].between(
+        filtros.danceability[0],
+        filtros.danceability[1],
+    )
 
-    # 7.6. Reiniciar los índices
-    df = df.reset_index(drop=True)
-
-    return df
-
-
-# ============================================================
-# 8. INICIALIZACIÓN DE LOS DATOS EN STREAMLIT
-# ============================================================
-
-# Cargar los datos solamente la primera vez
-if "df" not in st.session_state:
-    st.session_state["df"] = cargar_datos()
-
-# Variable principal que contiene las canciones
-df = st.session_state["df"]
-
-# ------------------------------------------------------------
-# 8.1. INICIALIZAR LAS ESTRUCTURAS DE DATOS
-# ------------------------------------------------------------
-
-# La playlist Favoritos existe desde el inicio.
-if "playlists" not in st.session_state:
-    st.session_state["playlists"] = {"Favoritos": []}
-
-# La pila conserva el historial durante la sesión.
-if "historial" not in st.session_state:
-    st.session_state["historial"] = Pila()
-
-# La cola conserva las canciones pendientes durante la sesión.
-if "cola_reproduccion" not in st.session_state:
-    st.session_state["cola_reproduccion"] = Cola()
+    mascara &= df["energy"].between(
+        filtros.energy[0],
+        filtros.energy[1],
+    )
 
 
-# Cada playlist también tendrá una lista enlazada que conserva su orden.
-if "listas_enlazadas" not in st.session_state:
-    st.session_state["listas_enlazadas"] = {
-        nombre: ListaEnlazada()
-        for nombre in st.session_state["playlists"]
+    texto = filtros.texto.strip()
+
+    if texto:
+        mascara &= (
+            df["track_name"].str.contains(
+                texto,
+                case=False,
+                na=False,
+                regex=False,
+            )
+            | df["artists"].str.contains(
+                texto,
+                case=False,
+                na=False,
+                regex=False,
+            )
+            | df["album_name"].str.contains(
+                texto,
+                case=False,
+                na=False,
+                regex=False,
+            )
+            | df["track_genre"].str.contains(
+                texto,
+                case=False,
+                na=False,
+                regex=False,
+            )
+        )
+
+    if filtros.generos:
+        mascara &= df["track_genre"].isin(filtros.generos)
+
+    if filtros.explicit == "Solo explícitas":
+        mascara &= df["explicit"].eq(True)
+
+    elif filtros.explicit == "Sin explícitas":
+        mascara &= df["explicit"].eq(False)
+
+    return df.loc[mascara]
+
+def mostrar_tabla(
+    datos: pd.DataFrame,
+    columnas: Optional[List[str]] = None,
+    height: int = 500,
+) -> None:
+    """
+    Renderiza una tabla consistente en toda la aplicación.
+    """
+    columnas_solicitadas = columnas or COLS_VISTA
+
+    columnas_validas = [
+        columna
+        for columna in columnas_solicitadas
+        if columna in datos.columns
+    ]
+
+    if not columnas_validas:
+        st.info("No hay columnas disponibles para mostrar.")
+        return
+
+    config = {
+        columna: CONFIG_COLS[columna]
+        for columna in columnas_validas
+        if columna in CONFIG_COLS
     }
 
-# Crear la lista enlazada de cualquier playlist que todavía no la tenga.
-for nombre in st.session_state["playlists"]:
-    if nombre not in st.session_state["listas_enlazadas"]:
-        lista_nueva = ListaEnlazada()
+    try:
+        st.dataframe(
+            datos[columnas_validas],
+            column_config=config,
+            hide_index=True,
+            width="stretch",
+            height=height,
+        )
+    except TypeError:
+        # Compatibilidad con versiones antiguas de Streamlit.
+        st.dataframe(
+            datos[columnas_validas],
+            column_config=config,
+            hide_index=True,
+            use_container_width=True,
+            height=height,
+        )
 
-        for cancion in st.session_state["playlists"][nombre]:
-            lista_nueva.agregar(cancion)
 
-        st.session_state["listas_enlazadas"][nombre] = lista_nueva
+def tarjeta_cancion(cancion: pd.Series) -> None:
+
+    nombre = str(cancion.get("track_name", "Sin nombre"))
+    artista = str(cancion.get("artists", "Artista desconocido"))
+    genero = str(cancion.get("track_genre", "Sin género"))
+    popularidad = int(cancion.get("popularity", 0))
+
+    st.markdown(
+        f"""
+        <div class="music-card">
+            <div class="music-title">🎵 {nombre}</div>
+            <div class="music-subtitle">{artista}</div>
+            <span class="badge">🎼 {genero}</span>
+            <span class="badge">⭐ {popularidad}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def formato_duracion(ms: Any) -> str:
+
+    try:
+        segundos = int(float(ms)) // 1000
+    except (TypeError, ValueError):
+        return "—"
+
+    minutos, segundos = divmod(segundos, 60)
+    return f"{minutos}:{segundos:02d}"
+
+
+def obtener_cancion(df: pd.DataFrame, track_id: Optional[str]) -> Optional[pd.Series]:
+    
+    if not track_id:
+        return None
+
+    coincidencias = df.loc[df["track_id"].astype(str).eq(str(track_id))]
+
+    if coincidencias.empty:
+        return None
+
+    return coincidencias.iloc[0]
+
+
+def obtener_track_ids_validos(df: pd.DataFrame, track_ids: Iterable[str]) -> List[str]:
+  
+    ids_validos = set(df["track_id"].astype(str))
+    return [
+        str(track_id)
+        for track_id in track_ids
+        if str(track_id) in ids_validos
+    ]
+
+    client_id = os.getenv("SPOTIFY_CLIENT_ID", "").strip()
+    client_secret = os.getenv("SPOTIFY_CLIENT_SECRET", "").strip()
+
+    if not client_id or not client_secret:
+        try:
+            configuracion = st.secrets.get("spotify", {})
+            client_id = client_id or str(
+                configuracion.get("client_id", "")
+            ).strip()
+            client_secret = client_secret or str(
+                configuracion.get("client_secret", "")
+            ).strip()
+        except Exception:
+            pass
+
+    if not client_id:
+        client_id = str(
+            st.session_state.get("spotify_client_id", "")
+        ).strip()
+
+    if not client_secret:
+        client_secret = str(
+            st.session_state.get("spotify_client_secret", "")
+        ).strip()
+
+    return client_id, client_secret
+
+
+@st.cache_data(ttl=SPOTIFY_TOKEN_CACHE_TTL, show_spinner=False)
+def obtener_token_spotify(
+    client_id: str,
+    client_secret: str,
+) -> Optional[str]:
+    """
+    Solicita un token mediante Client Credentials Flow.
+    """
+    if not client_id or not client_secret:
+        return None
+
+    credenciales = f"{client_id}:{client_secret}".encode("utf-8")
+    autorizacion = base64.b64encode(credenciales).decode("ascii")
+
+    datos = urllib.parse.urlencode(
+        {"grant_type": "client_credentials"}
+    ).encode("utf-8")
+
+    solicitud = urllib.request.Request(
+        "https://accounts.spotify.com/api/token",
+        data=datos,
+        method="POST",
+        headers={
+            "Authorization": f"Basic {autorizacion}",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "User-Agent": "Reproductor-Analitico-PRO/2.0",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(solicitud, timeout=10) as respuesta:
+            contenido = json.loads(
+                respuesta.read().decode("utf-8")
+            )
+
+        return str(
+            contenido.get("access_token", "")
+        ).strip() or None
+
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        ValueError,
+        OSError,
+    ):
+        return None
+
+
+@st.cache_data(ttl=SPOTIFY_SEARCH_CACHE_TTL, show_spinner=False)
+def _normalizar_texto_busqueda(valor: Any) -> str:
+
+    import unicodedata
+
+    texto = str(valor or "").strip().casefold()
+    texto = unicodedata.normalize("NFKD", texto)
+    texto = "".join(
+        caracter
+        for caracter in texto
+        if not unicodedata.combining(caracter)
+    )
+
+    return " ".join(texto.split())
+
+
+def _spotify_get_json(
+    endpoint: str,
+    token: str,
+    parametros: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+ 
+    url = "https://api.spotify.com/v1/" + endpoint.lstrip("/")
+
+    if parametros:
+        url += "?" + urllib.parse.urlencode(parametros)
+
+    solicitud = urllib.request.Request(
+        url,
+        headers={
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "Reproductor-Analitico-PRO/2.0",
+        },
+        method="GET",
+    )
+
+    try:
+        with urllib.request.urlopen(solicitud, timeout=15) as respuesta:
+            return json.loads(
+                respuesta.read().decode("utf-8")
+            )
+
+    except urllib.error.HTTPError as error:
+
+        if error.code == 400:
+            return None
+
+        if error.code == 429:
+            try:
+                espera = int(
+                    error.headers.get("Retry-After", "1")
+                )
+            except (TypeError, ValueError):
+                espera = 1
+
+            # Evitamos bloquear la aplicación durante demasiado tiempo.
+            espera = max(1, min(espera, 10))
+
+            import time
+            time.sleep(espera)
+
+            try:
+                with urllib.request.urlopen(
+                    solicitud,
+                    timeout=15,
+                ) as respuesta:
+                    return json.loads(
+                        respuesta.read().decode("utf-8")
+                    )
+            except Exception:
+                return None
+
+        return None
+
+    except (
+        urllib.error.URLError,
+        TimeoutError,
+        ValueError,
+        OSError,
+    ):
+        return None
+
+
+def _spotify_resultado_a_diccionario(
+    item: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+
+    album = item.get("album") or {}
+    artistas = item.get("artists") or []
+    imagenes = album.get("images") or []
+
+    nombres_artistas = [
+        str(artista.get("name", "")).strip()
+        for artista in artistas
+        if artista.get("name")
+    ]
+
+    track_id = str(item.get("id", "")).strip()
+
+    if not track_id:
+        return None
+
+    return {
+        "track_id": track_id,
+        "track_name": str(
+            item.get("name", "Sin nombre")
+        ).strip(),
+        "artists": ", ".join(nombres_artistas),
+        "album_name": str(
+            album.get("name", "Sin álbum")
+        ).strip(),
+        "duration_ms": item.get("duration_ms"),
+        "explicit": bool(item.get("explicit", False)),
+        "popularity": int(
+            item.get("popularity", 0) or 0
+        ),
+        "spotify_url": str(
+            item.get("external_urls", {}).get(
+                "spotify",
+                f"https://open.spotify.com/track/{track_id}",
+            )
+        ),
+        "album_image_url": (
+            str(imagenes[0].get("url", "")).strip()
+            if imagenes
+            else ""
+        ),
+        "track_genre": "Sin género",
+        "origen_catalogo": "Spotify online",
+    }
+
+
+def _buscar_artista_exacto(
+    consulta: str,
+    token: str,
+) -> Optional[Dict[str, Any]]:
+  
+    datos = _spotify_get_json(
+        "search",
+        token,
+        {
+            "q": f'artist:"{consulta}"',
+            "type": "artist",
+            "limit": 10,
+            "market": SPOTIFY_MARKET,
+        },
+    )
+
+    if not datos:
+        return None
+
+    artistas = datos.get("artists", {}).get("items", [])
+
+    consulta_normalizada = _normalizar_texto_busqueda(consulta)
+
+    # Primera prioridad: coincidencia exacta.
+    for artista in artistas:
+        nombre = _normalizar_texto_busqueda(
+            artista.get("name", "")
+        )
+
+        if nombre == consulta_normalizada:
+            return artista
+
+    return None
+
+
+def _obtener_todas_las_canciones_del_artista(
+    artista: Dict[str, Any],
+    token: str,
+) -> List[Dict[str, Any]]:
+
+    artista_id = str(artista.get("id", "")).strip()
+
+    if not artista_id:
+        return []
+
+    canciones: Dict[str, Dict[str, Any]] = {}
+
+    offset_albumes = 0
+    tamano_pagina = SPOTIFY_ARTIST_ALBUMS_PAGE_SIZE
+
+    while True:
+        datos_albumes = _spotify_get_json(
+            f"artists/{artista_id}/albums",
+            token,
+            {
+                "include_groups": "album,single,compilation,appears_on",
+                "limit": tamano_pagina,
+                "offset": offset_albumes,
+                "market": SPOTIFY_MARKET,
+            },
+        )
+
+        if not datos_albumes:
+            break
+
+        items_albumes = datos_albumes.get("items", [])
+
+        if not items_albumes:
+            break
+
+        for album in items_albumes:
+            album_id = str(album.get("id", "")).strip()
+
+            if not album_id:
+                continue
+
+            offset_pistas = 0
+            tamano_pagina_pistas = SPOTIFY_ALBUM_TRACKS_PAGE_SIZE
+
+            while True:
+                datos_pistas = _spotify_get_json(
+                    f"albums/{album_id}/tracks",
+                    token,
+                    {
+                        "limit": tamano_pagina_pistas,
+                        "offset": offset_pistas,
+                        "market": SPOTIFY_MARKET,
+                    },
+                )
+
+                if not datos_pistas:
+                    break
+
+                pistas = datos_pistas.get("items", [])
+
+                if not pistas:
+                    break
+
+                for pista in pistas:
+                    pista_id = str(
+                        pista.get("id", "")
+                    ).strip()
+
+                    if not pista_id:
+ 
+                    artistas_pista = pista.get("artists") or []
+
+                    pertenece = any(
+                        str(
+                            artista_pista.get("id", "")
+                        ).strip() == artista_id
+                        for artista_pista in artistas_pista
+                    )
+
+                    if not pertenece:
+                        continue
+
+                    canciones[pista_id] = {
+                        "track_id": pista_id,
+                        "track_name": str(
+                            pista.get("name", "Sin nombre")
+                        ).strip(),
+                        "artists": ", ".join(
+                            str(a.get("name", "")).strip()
+                            for a in artistas_pista
+                            if a.get("name")
+                        ),
+                        "album_name": str(
+                            album.get("name", "Sin álbum")
+                        ).strip(),
+                        "duration_ms": pista.get("duration_ms"),
+                        "explicit": bool(
+                            pista.get("explicit", False)
+                        ),
+                        "popularity": 0,
+                        "spotify_url": (
+                            str(
+                                pista.get(
+                                    "external_urls",
+                                    {},
+                                ).get(
+                                    "spotify",
+                                    f"https://open.spotify.com/track/{pista_id}",
+                                )
+                            )
+                        ),
+                        "album_image_url": (
+                            str(
+                                (album.get("images") or [{}])[0].get(
+                                    "url",
+                                    "",
+                                )
+                            ).strip()
+                        ),
+                        "track_genre": "Sin género",
+                        "origen_catalogo": "Spotify online",
+                    }
+
+                if len(pistas) < tamano_pagina_pistas:
+                    break
+
+                offset_pistas += tamano_pagina_pistas
+
+        if len(items_albumes) < tamano_pagina:
+            break
+
+        offset_albumes += tamano_pagina
+
+    ids = list(canciones.keys())
+
+    for inicio in range(0, len(ids), 50):
+        lote = ids[inicio:inicio + 50]
+
+        datos_tracks = _spotify_get_json(
+            "tracks",
+            token,
+            {
+                "ids": ",".join(lote),
+                "market": SPOTIFY_MARKET,
+            },
+        )
+
+        if not datos_tracks:
+            continue
+
+        for pista in datos_tracks.get("tracks", []):
+            if not pista:
+                continue
+
+            pista_id = str(pista.get("id", "")).strip()
+
+            if pista_id not in canciones:
+                continue
+
+            convertido = _spotify_resultado_a_diccionario(pista)
+
+            if convertido:
+                canciones[pista_id] = convertido
+
+    resultados = list(canciones.values())
+
+    # Orden estable:
+    # primero popularidad, después nombre.
+    resultados.sort(
+        key=lambda resultado: (
+            -int(resultado.get("popularity", 0) or 0),
+            _normalizar_texto_busqueda(
+                resultado.get("track_name", "")
+            ),
+        )
+    )
+
+    return resultados
+
+
+@st.cache_data(ttl=SPOTIFY_SEARCH_CACHE_TTL, show_spinner=False)
+def buscar_canciones_spotify(
+    consulta: str,
+    token: str,
+) -> List[Dict[str, Any]]:
+
+    consulta = consulta.strip()
+
+    if not consulta or not token:
+        return []
+
+    artista = _buscar_artista_exacto(
+        consulta,
+        token,
+    )
+
+    if artista:
+        resultados_artista = _obtener_todas_las_canciones_del_artista(
+            artista,
+            token,
+        )
+
+        if resultados_artista:
+            return resultados_artista
+
+        resultados_respaldo: Dict[str, Dict[str, Any]] = {}
+        nombre_artista = str(
+            artista.get("name", consulta)
+        ).strip()
+
+        offset_respaldo = 0
+
+        while offset_respaldo < SPOTIFY_SEARCH_MAX_OFFSET:
+            datos_respaldo = _spotify_get_json(
+                "search",
+                token,
+                {
+                    "q": f'artist:"{nombre_artista}"',
+                    "type": "track",
+                    "limit": SPOTIFY_SEARCH_PAGE_SIZE,
+                    "offset": offset_respaldo,
+                    "market": SPOTIFY_MARKET,
+                },
+            )
+
+            if not datos_respaldo:
+                break
+
+            pistas_respaldo = (
+                datos_respaldo
+                .get("tracks", {})
+                .get("items", [])
+            )
+
+            if not pistas_respaldo:
+                break
+
+            for item in pistas_respaldo:
+                resultado = _spotify_resultado_a_diccionario(item)
+
+                if not resultado:
+                    continue
+
+                artistas_pista = item.get("artists") or []
+
+                pertenece = any(
+                    str(a.get("id", "")).strip()
+                    == str(artista.get("id", "")).strip()
+                    for a in artistas_pista
+                )
+
+                if pertenece:
+                    resultados_respaldo[
+                        resultado["track_id"]
+                    ] = resultado
+
+            if len(pistas_respaldo) < SPOTIFY_SEARCH_PAGE_SIZE:
+                break
+
+            offset_respaldo += SPOTIFY_SEARCH_PAGE_SIZE
+
+            if not datos_respaldo.get("tracks", {}).get("next"):
+                break
+
+        if resultados_respaldo:
+            return list(resultados_respaldo.values())
+
+    resultados: Dict[str, Dict[str, Any]] = {}
+
+    offset = 0
+    tamano_pagina = SPOTIFY_SEARCH_PAGE_SIZE
+
+    while True:
+        datos = _spotify_get_json(
+            "search",
+            token,
+            {
+                "q": consulta,
+                "type": "track",
+                "limit": tamano_pagina,
+                "offset": offset,
+                "market": SPOTIFY_MARKET,
+            },
+        )
+
+        if not datos:
+            break
+
+        pistas = datos.get("tracks", {}).get("items", [])
+
+        if not pistas:
+            break
+
+        for item in pistas:
+            resultado = _spotify_resultado_a_diccionario(item)
+
+            if resultado:
+                resultados[
+                    resultado["track_id"]
+                ] = resultado
+
+        # Si la página no está llena, ya llegamos al final.
+        if len(pistas) < tamano_pagina:
+            break
+
+        offset += tamano_pagina
+
+        if offset >= SPOTIFY_SEARCH_MAX_OFFSET:
+            break
+
+        siguiente = datos.get("tracks", {}).get("next")
+
+        if not siguiente:
+            break
+
+    return list(resultados.values())
+
+def url_busqueda_spotify(consulta: str) -> str:
+    """
+    Genera una URL pública de Spotify.
+
+    Esta función se conserva por compatibilidad, pero la interfaz
+    principal NO depende de ella: las búsquedas se realizan y se
+    muestran dentro de Streamlit mediante la Web API.
+    """
+    return (
+        "https://open.spotify.com/search/"
+        + urllib.parse.quote(consulta.strip())
+    )
+
+
+@st.cache_data(ttl=SPOTIFY_CACHE_TTL, show_spinner=False)
+def obtener_informacion_spotify(track_id: str) -> Optional[Dict[str, Any]]:
+    """
+    Consulta Spotify oEmbed para obtener portada y metadatos públicos.
+    No requiere API key.
+    """
+    if not track_id:
+        return None
+
+    url_cancion = f"https://open.spotify.com/track/{track_id}"
+
+    url_consulta = (
+        "https://open.spotify.com/oembed?url="
+        + urllib.parse.quote(url_cancion, safe="")
+    )
+
+    solicitud = urllib.request.Request(
+        url_consulta,
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+
+    try:
+        with urllib.request.urlopen(solicitud, timeout=8) as respuesta:
+            return json.loads(
+                respuesta.read().decode("utf-8")
+            )
+    except (
+        urllib.error.URLError,
+        urllib.error.HTTPError,
+        TimeoutError,
+        ValueError,
+        OSError,
+    ):
+        return None
+
+
+def mostrar_reproductor_online(
+    resultado: Dict[str, Any],
+) -> None:
+    """Reproduce una canción online sin exigir que esté en el CSV."""
+    track_id = str(resultado.get("track_id", "")).strip()
+
+    if not track_id:
+        st.warning("El resultado de Spotify no tiene un track_id válido.")
+        return
+
+    izquierda, derecha = st.columns([1, 2])
+
+    with izquierda:
+        portada = str(
+            resultado.get("album_image_url", "")
+        ).strip()
+
+        if portada:
+            try:
+                st.image(
+                    portada,
+                    caption="Portada de Spotify",
+                    use_container_width=True,
+                )
+            except TypeError:
+                st.image(
+                    portada,
+                    caption="Portada de Spotify",
+                    use_column_width=True,
+                )
+
+    with derecha:
+        st.markdown(
+            f"## 🎵 {resultado.get('track_name', 'Sin nombre')}"
+        )
+        st.markdown(
+            f"**{resultado.get('artists', 'Artista desconocido')}**"
+        )
+
+        album = str(resultado.get("album_name", "")).strip()
+
+        if album:
+            st.caption(f"💿 {album}")
+
+        st.caption(
+            f"⭐ Popularidad Spotify: "
+            f"{int(resultado.get('popularity', 0))} · "
+            f"⏱️ Duración: "
+            f"{formato_duracion(resultado.get('duration_ms'))}"
+        )
+
+        url_reproductor = (
+            "https://open.spotify.com/embed/track/"
+            + urllib.parse.quote(track_id, safe="")
+            + "?utm_source=generator"
+        )
+
+        st.components.v1.iframe(
+            url_reproductor,
+            height=152,
+            scrolling=False,
+        )
+
+        st.caption(
+            "Reproductor oficial de Spotify. Puede requerir iniciar sesión."
+        )
+
+
+def importar_resultado_spotify(
+    df: pd.DataFrame,
+    resultado: Dict[str, Any],
+) -> Tuple[pd.DataFrame, bool]:
+    """
+    Importa una canción online al catálogo.
+
+    Las métricas de audio que no están disponibles en la respuesta
+    de búsqueda se dejan vacías. Nunca se inventan valores.
+    """
+    track_id = str(resultado.get("track_id", "")).strip()
+
+    if not track_id:
+        return df, False
+
+    if df["track_id"].astype(str).eq(track_id).any():
+        return df, False
+
+    fila: Dict[str, Any] = {}
+
+    for columna in df.columns:
+        if pd.api.types.is_bool_dtype(df[columna]):
+            fila[columna] = False
+        elif pd.api.types.is_numeric_dtype(df[columna]):
+            fila[columna] = pd.NA
+        else:
+            fila[columna] = ""
+
+    fila.update(
+        {
+            "track_id": track_id,
+            "track_name": resultado.get("track_name", "Sin nombre"),
+            "artists": resultado.get("artists", "Artista desconocido"),
+            "album_name": resultado.get("album_name", "Sin álbum"),
+            "track_genre": resultado.get("track_genre", "Sin género"),
+            "popularity": int(resultado.get("popularity", 0) or 0),
+            "duration_ms": resultado.get("duration_ms"),
+            "explicit": bool(resultado.get("explicit", False)),
+            COLUMNA_ORIGEN: "Spotify online",
+            COLUMNA_SPOTIFY_URL: resultado.get(
+                "spotify_url",
+                f"https://open.spotify.com/track/{track_id}",
+            ),
+            COLUMNA_PORTADA: resultado.get(
+                "album_image_url",
+                "",
+            ),
+        }
+    )
+
+    nuevo_df = pd.concat(
+        [df, pd.DataFrame([fila])],
+        ignore_index=True,
+    )
+
+    return optimizar_tipos(nuevo_df), True
+
+
+def mostrar_resultado_spotify(
+    df: pd.DataFrame,
+    resultado: Dict[str, Any],
+    numero: int,
+) -> None:
+    """Renderiza un resultado online con acciones de reproducción/importación."""
+    track_id = str(resultado.get("track_id", ""))
+    nombre = str(resultado.get("track_name", "Sin nombre"))
+    artista = str(resultado.get("artists", "Artista desconocido"))
+    album = str(resultado.get("album_name", "Sin álbum"))
+
+    st.markdown(f"### {numero}. 🎵 {nombre}")
+
+    columnas = st.columns([1, 3, 1.4])
+
+    with columnas[0]:
+        portada = str(
+            resultado.get("album_image_url", "")
+        ).strip()
+
+        if portada:
+            try:
+                st.image(portada, use_container_width=True)
+            except TypeError:
+                st.image(portada, use_column_width=True)
+
+    with columnas[1]:
+        st.markdown(f"**{artista}**")
+        st.caption(
+            f"💿 {album} · "
+            f"⭐ {int(resultado.get('popularity', 0))} · "
+            f"⏱️ {formato_duracion(resultado.get('duration_ms'))}"
+        )
+
+        st.caption(
+            "🎧 Reproducción y gestión disponibles directamente "
+            "dentro de esta aplicación."
+        )
+
+    with columnas[2]:
+        if st.button(
+            "▶️ Reproducir",
+            key=f"online_play_{numero}_{track_id}",
+            use_container_width=True,
+        ):
+            st.session_state["spotify_online_actual"] = resultado
+            st.rerun()
+
+        if st.button(
+            "➕ Importar",
+            key=f"online_import_{numero}_{track_id}",
+            use_container_width=True,
+        ):
+            nuevo_df, agregado = importar_resultado_spotify(
+                df,
+                resultado,
+            )
+
+            if agregado and guardar_datos(nuevo_df):
+                st.session_state["df"] = nuevo_df
+                st.success(f"'{nombre}' fue agregada al catálogo.")
+                st.rerun()
+            else:
+                st.info("Esta canción ya estaba en el catálogo.")
+
+        if st.button(
+            "➕▶️ Importar y reproducir",
+            key=f"online_import_play_{numero}_{track_id}",
+            use_container_width=True,
+        ):
+            nuevo_df, agregado = importar_resultado_spotify(
+                df,
+                resultado,
+            )
+
+            if agregado:
+                if not guardar_datos(nuevo_df):
+                    return
+                st.session_state["df"] = nuevo_df
+
+            st.session_state["reproductor_actual"] = track_id
+            st.session_state["historial"].apilar(track_id)
+            st.session_state["spotify_online_actual"] = None
+            st.rerun()
+
+        if st.button(
+            "➕⏭️ Importar y poner en cola",
+            key=f"online_import_queue_{numero}_{track_id}",
+            use_container_width=True,
+        ):
+            nuevo_df, agregado = importar_resultado_spotify(
+                df,
+                resultado,
+            )
+
+            if agregado:
+                if not guardar_datos(nuevo_df):
+                    return
+                st.session_state["df"] = nuevo_df
+
+            st.session_state["cola_reproduccion"].encolar(track_id)
+            st.success("Canción importada y añadida a la cola.")
+            st.rerun()
+
+
+def mostrar_reproductor(
+    df: pd.DataFrame,
+    track_id: str,
+) -> None:
+    """Renderiza la portada, información y reproductor oficial de Spotify."""
+    cancion = obtener_cancion(df, track_id)
+
+    if cancion is None:
+        st.warning("La canción seleccionada ya no existe en el catálogo.")
+        return
+
+    informacion = obtener_informacion_spotify(str(track_id))
+
+    izquierda, derecha = st.columns([1, 2])
+
+    with izquierda:
+        portada_local = str(
+            cancion.get(COLUMNA_PORTADA, "")
+        ).strip()
+
+        portada_oembed = (
+            informacion.get("thumbnail_url")
+            if informacion
+            else ""
+        )
+
+        portada = portada_local or portada_oembed
+
+        if portada:
+            try:
+                st.image(
+                    portada,
+                    caption="Portada",
+                    use_container_width=True,
+                )
+            except TypeError:
+                st.image(
+                    portada,
+                    caption="Portada",
+                    use_column_width=True,
+                )
+        else:
+            st.info("No se pudo obtener la portada desde Spotify.")
+
+    with derecha:
+        st.markdown(f"## 🎵 {cancion['track_name']}")
+        st.markdown(f"**{cancion['artists']}**")
+
+        album = str(cancion.get("album_name", "")).strip()
+        genero = str(cancion.get("track_genre", "")).strip()
+        origen = str(
+            cancion.get(COLUMNA_ORIGEN, "CSV local")
+        ).strip()
+
+        if album:
+            st.caption(f"💿 {album}")
+
+        if genero:
+            st.caption(f"🎼 {genero}")
+
+        st.caption(
+            f"⭐ Popularidad: {int(cancion.get('popularity', 0))} · "
+            f"⏱️ Duración: {formato_duracion(cancion.get('duration_ms'))} · "
+            f"📦 {origen}"
+        )
+
+        url_reproductor = (
+            "https://open.spotify.com/embed/track/"
+            + urllib.parse.quote(str(track_id), safe="")
+            + "?utm_source=generator"
+        )
+
+        st.components.v1.iframe(
+            url_reproductor,
+            height=152,
+            scrolling=False,
+        )
+
+        st.caption(
+            "La reproducción utiliza el reproductor oficial de Spotify "
+            "y puede requerir iniciar sesión."
+        )
+
+def inicializar_estado(df: pd.DataFrame) -> None:
+    """
+    Inicializa todas las variables persistentes de Streamlit.
+
+    La función se ejecuta en cada rerun, pero únicamente crea valores
+    cuando todavía no existen.
+    """
+    if "df" not in st.session_state:
+        st.session_state["df"] = df
+
+    if "playlists" not in st.session_state:
+        # Cada playlist almacena solamente track_id.
+        st.session_state["playlists"] = {
+            "Favoritos": []
+        }
+
+    if "listas_enlazadas" not in st.session_state:
+        st.session_state["listas_enlazadas"] = {
+            "Favoritos": ListaEnlazada()
+        }
+
+    if "historial" not in st.session_state:
+        st.session_state["historial"] = Pila(
+            max_size=MAX_HISTORIAL
+        )
+
+    if "cola_reproduccion" not in st.session_state:
+        st.session_state["cola_reproduccion"] = Cola()
+
+    if "reproductor_actual" not in st.session_state:
+        st.session_state["reproductor_actual"] = None
+
+    if "spotify_online_actual" not in st.session_state:
+        st.session_state["spotify_online_actual"] = None
+
+    if "resultados_spotify_online" not in st.session_state:
+        st.session_state["resultados_spotify_online"] = []
+
+    if "consulta_spotify_anterior" not in st.session_state:
+        st.session_state["consulta_spotify_anterior"] = ""
+
+    if "spotify_client_id" not in st.session_state:
+        st.session_state["spotify_client_id"] = ""
+
+    if "spotify_client_secret" not in st.session_state:
+        st.session_state["spotify_client_secret"] = ""
+
+    if "pagina_datos" not in st.session_state:
+        st.session_state["pagina_datos"] = 1
+
+    # Reconstruimos las listas enlazadas si se perdió alguna.
+    for nombre, track_ids in st.session_state["playlists"].items():
+        if nombre not in st.session_state["listas_enlazadas"]:
+            lista = ListaEnlazada()
+
+            for track_id in track_ids:
+                lista.agregar(str(track_id))
+
+            st.session_state["listas_enlazadas"][nombre] = lista
+
+
+def sincronizar_estructuras(df: pd.DataFrame) -> None:
+    """
+    Elimina referencias a canciones que ya no existen.
+
+    Esto es importante después de eliminar registros del DataFrame.
+    """
+    ids_validos = set(df["track_id"].astype(str))
+
+    for nombre, track_ids in list(
+        st.session_state["playlists"].items()
+    ):
+        nuevos_ids = [
+            str(track_id)
+            for track_id in track_ids
+            if str(track_id) in ids_validos
+        ]
+
+        st.session_state["playlists"][nombre] = nuevos_ids
+
+        # Reconstruir la lista enlazada para conservar sincronización.
+        lista = ListaEnlazada()
+
+        for track_id in nuevos_ids:
+            lista.agregar(track_id)
+
+        st.session_state["listas_enlazadas"][nombre] = lista
+
+    historial_actual = st.session_state["historial"].elementos
+    st.session_state["historial"].elementos = [
+        track_id
+        for track_id in historial_actual
+        if str(track_id) in ids_validos
+    ]
+
+    cola_actual = st.session_state["cola_reproduccion"].mostrar()
+
+    nueva_cola = Cola()
+
+    for track_id in cola_actual:
+        if str(track_id) in ids_validos:
+            nueva_cola.encolar(track_id)
+
+    st.session_state["cola_reproduccion"] = nueva_cola
+
+    actual = st.session_state.get("reproductor_actual")
+
+    if actual is not None and str(actual) not in ids_validos:
+        st.session_state["reproductor_actual"] = None
+
+df = cargar_datos()
+
+# El DataFrame visible siempre debe ser la fuente principal.
+st.session_state["df"] = df
+
+inicializar_estado(df)
+sincronizar_estructuras(df)
+
+st.sidebar.title("🔎 Filtros")
+
+texto = st.sidebar.text_input(
+    "🔎 Buscar",
+    placeholder="Canción, artista, álbum o género...",
+    help=(
+        "Primero busca en tu catálogo local. "
+        "Si no encuentra coincidencias, la misma búsqueda "
+        "consulta Spotify y muestra los resultados dentro de la app."
+    ),
+)
+
+generos_disponibles = sorted(
+    df["track_genre"]
+    .dropna()
+    .astype(str)
+    .unique()
+    .tolist()
+)
+
+generos = st.sidebar.multiselect(
+    "Género",
+    generos_disponibles,
+)
+
+filtro_explicit = st.sidebar.selectbox(
+    "Contenido explícito",
+    [
+        "Todas",
+        "Solo explícitas",
+        "Sin explícitas",
+    ],
+)
+
+with st.sidebar.expander("⚙️ Filtros avanzados"):
+    pop_min, pop_max = st.slider(
+        "Popularidad",
+        0,
+        100,
+        (0, 100),
+    )
+
+    dance_min, dance_max = st.slider(
+        "Danceability",
+        0.0,
+        1.0,
+        (0.0, 1.0),
+    )
+
+    energy_min, energy_max = st.slider(
+        "Energy",
+        0.0,
+        1.0,
+        (0.0, 1.0),
+    )
+
+filtros = Filtros(
+    texto=texto,
+    generos=tuple(generos),
+    explicit=filtro_explicit,
+    popularity=(pop_min, pop_max),
+    danceability=(dance_min, dance_max),
+    energy=(energy_min, energy_max),
+)
+
+filtrado = aplicar_filtros(df, filtros)
+
+busqueda_online_respaldo: List[Dict[str, Any]] = []
+
+if texto.strip() and filtrado.empty:
+    consulta_nueva = texto.strip()
+
+    if consulta_nueva != st.session_state["consulta_spotify_anterior"]:
+        st.session_state["resultados_spotify_online"] = []
+        st.session_state["consulta_spotify_anterior"] = consulta_nueva
+
+    client_id, client_secret = obtener_credenciales_spotify()
+
+    if client_id and client_secret:
+        token_spotify = obtener_token_spotify(
+            client_id,
+            client_secret,
+        )
+
+        if token_spotify:
+            with st.spinner(
+                f"🌐 Buscando «{consulta_nueva}» en Spotify..."
+            ):
+                busqueda_online_respaldo = buscar_canciones_spotify(
+                    consulta_nueva,
+                    token_spotify,
+                )
+
+            # Guardamos la consulta para reutilizar los resultados
+            # también desde la pestaña Online.
+            st.session_state["resultados_spotify_online"] = (
+                busqueda_online_respaldo
+            )
+
+st.sidebar.divider()
+
+with st.sidebar.expander("🌐 Spotify Online"):
+    st.caption(
+        "Permite buscar canciones que no estén en el CSV. "
+        "Las credenciales introducidas aquí solo viven en la sesión."
+    )
+
+    client_id_input = st.text_input(
+        "Spotify Client ID",
+        value=(
+            st.session_state.get("spotify_client_id")
+            or os.getenv("SPOTIFY_CLIENT_ID", "")
+        ),
+        type="password",
+    )
+
+    client_secret_input = st.text_input(
+        "Spotify Client Secret",
+        value=(
+            st.session_state.get("spotify_client_secret")
+            or os.getenv("SPOTIFY_CLIENT_SECRET", "")
+        ),
+        type="password",
+    )
+
+    st.session_state["spotify_client_id"] = client_id_input.strip()
+    st.session_state["spotify_client_secret"] = client_secret_input.strip()
+
+    if client_id_input.strip() and client_secret_input.strip():
+        st.success("🟢 Spotify Online configurado.")
+    else:
+        st.info(
+            "Configura las credenciales para que el buscador principal "
+            "pueda buscar canciones directamente dentro de la aplicación."
+        )
+
+st.sidebar.caption(
+    f"📁 Dataset activo: "
+    f"{RUTA_GUARDADO.name if RUTA_GUARDADO.exists() else RUTA_CSV.name}"
+)
+
+if st.sidebar.button(
+    "💾 Guardar cambios",
+    use_container_width=True,
+):
+    if guardar_datos(st.session_state["df"]):
+        st.sidebar.success(
+            f"Guardado en {RUTA_GUARDADO.name}"
+        )
+        st.rerun()
+
+st.title(f"{APP_ICON} {APP_NAME}")
+st.caption(
+    "Explora, filtra, analiza y organiza tu colección musical."
+)
+
+m1, m2, m3, m4 = st.columns(4)
+
+m1.metric(
+    "🎵 Canciones filtradas",
+    f"{len(filtrado):,}",
+)
+
+m2.metric(
+    "📚 Canciones totales",
+    f"{len(df):,}",
+)
+
+m3.metric(
+    "🎼 Géneros",
+    f"{df['track_genre'].nunique():,}",
+)
+
+m4.metric(
+    "⭐ Popularidad media",
+    (
+        f"{filtrado['popularity'].mean():.1f}"
+        if not filtrado.empty
+        else "—"
+    ),
+)
+
+tabs = st.tabs(
+    [
+        "🏠 Inicio",
+        "📋 Datos",
+        "➕ Agregar",
+        "✏️ Editar",
+        "🎧 Biblioteca",
+        "🌐 Online",
+        "📈 Estadísticas",
+    ]
+)
+
+with tabs[0]:
+    st.subheader("🏠 Resumen de la colección")
+
+    c1, c2, c3, c4 = st.columns(4)
+
+    c1.metric(
+        "Artistas",
+        f"{df['artists'].nunique():,}",
+    )
+
+    c2.metric(
+        "Álbumes",
+        f"{df['album_name'].nunique():,}",
+    )
+
+    c3.metric(
+        "Explícitas",
+        f"{int(df['explicit'].sum()):,}",
+    )
+
+    c4.metric(
+        "Duración total",
+        formato_duracion(df["duration_ms"].sum()),
+    )
+
+    st.divider()
+
+    st.subheader("🔥 Canciones más populares")
+
+    top = (
+        filtrado
+        .sort_values("popularity", ascending=False)
+        .head(10)
+    )
+
+    if top.empty:
+        if texto.strip():
+            st.warning(
+                f"🔎 «{texto.strip()}» no aparece en tu catálogo local."
+            )
+
+            if busqueda_online_respaldo:
+                st.success(
+                    f"🌐 Spotify encontró "
+                    f"{len(busqueda_online_respaldo):,} resultado(s). "
+                    f"Sin límite artificial de la aplicación."
+                )
+
+                st.subheader("🌐 Resultados encontrados online")
+
+                st.caption(
+                    "Estos resultados pertenecen a Spotify y todavía "
+                    "no forman parte de tu CSV. Puedes reproducirlos "
+                    "desde aquí, importarlos o añadirlos a la cola."
+                )
+
+                for numero, resultado in enumerate(
+                    busqueda_online_respaldo,
+                    start=1,
+                ):
+                    mostrar_resultado_spotify(
+                        df,
+                        resultado,
+                        numero,
+                    )
+                    st.divider()
+            else:
+                client_id, client_secret = obtener_credenciales_spotify()
+
+                if not client_id or not client_secret:
+                    st.info(
+                        "No encontramos la canción localmente. "
+                        "Configura Spotify Online en la barra lateral "
+                        "para buscarla automáticamente dentro de la app."
+                    )
+                else:
+                    st.info(
+                        "No encontramos coincidencias locales ni resultados "
+                        "en Spotify para esa búsqueda."
+                    )
+        else:
+            st.info("No hay resultados con los filtros actuales.")
+    else:
+        mostrar_tabla(top)
+
+    with st.expander("🧪 Diagnóstico del dataset"):
+        diagnostico = pd.DataFrame(
+            {
+                "Métrica": [
+                    "Filas",
+                    "Columnas",
+                    "Memoria aproximada",
+                    "IDs únicos",
+                    "Valores nulos totales",
+                ],
+                "Valor": [
+                    f"{len(df):,}",
+                    f"{len(df.columns):,}",
+                    f"{df.memory_usage(deep=True).sum() / 1024**2:.1f} MB",
+                    f"{df['track_id'].nunique():,}",
+                    f"{int(df.isna().sum().sum()):,}",
+                ],
+            }
+        )
+
+        st.dataframe(
+            diagnostico,
+            hide_index=True,
+            width="stretch",
+        )
+
+with tabs[1]:
+    st.subheader("📋 Explorador de datos")
+
+    if filtrado.empty:
+        st.info("No hay canciones que coincidan con los filtros.")
+    else:
+        columnas_extra = st.multiselect(
+            "Columnas adicionales",
+            [
+                columna
+                for columna in df.columns
+                if columna not in COLS_VISTA
+                and columna != "track_id"
+            ],
+        )
+
+        # Paginación para evitar renderizar 1000+ filas de golpe.
+        total_filas = len(filtrado)
+        total_paginas = max(
+            1,
+            (total_filas + FILAS_POR_PAGINA - 1)
+            // FILAS_POR_PAGINA,
+        )
+
+        pagina = st.number_input(
+            "Página",
+            min_value=1,
+            max_value=total_paginas,
+            value=min(
+                int(st.session_state.get("pagina_datos", 1)),
+                total_paginas,
+            ),
+            step=1,
+        )
+
+        st.session_state["pagina_datos"] = int(pagina)
+
+        inicio = (int(pagina) - 1) * FILAS_POR_PAGINA
+        fin = inicio + FILAS_POR_PAGINA
+
+        pagina_df = filtrado.iloc[inicio:fin]
+
+        st.caption(
+            f"Mostrando {inicio + 1:,}–"
+            f"{min(fin, total_filas):,} de "
+            f"{total_filas:,} resultados."
+        )
+
+        mostrar_tabla(
+            pagina_df,
+            COLS_VISTA + columnas_extra,
+            height=520,
+        )
+
+        st.subheader("🏆 Top 10")
+
+        mostrar_tabla(
+            filtrado
+            .sort_values("popularity", ascending=False)
+            .head(10)
+        )
+
+with tabs[2]:
+    st.subheader("➕ Agregar una canción")
+
+    with st.form("form_agregar_v2"):
+        izquierda, derecha = st.columns(2)
+
+        nombre = izquierda.text_input("Nombre de la canción *")
+        artista = derecha.text_input("Artista *")
+
+        album = izquierda.text_input("Álbum *")
+        genero = derecha.text_input("Género *")
+
+        popularidad = izquierda.number_input(
+            "Popularidad",
+            min_value=0,
+            max_value=100,
+            value=50,
+            step=1,
+        )
+
+        explicit = derecha.checkbox(
+            "Contenido explícito"
+        )
+
+        danceability = izquierda.slider(
+            "Danceability",
+            0.0,
+            1.0,
+            0.5,
+            0.01,
+        )
+
+        energy = derecha.slider(
+            "Energy",
+            0.0,
+            1.0,
+            0.5,
+            0.01,
+        )
+
+        enviar = st.form_submit_button(
+            "➕ Agregar canción",
+            use_container_width=True,
+        )
+
+    if enviar:
+        nombre = nombre.strip()
+        artista = artista.strip()
+        album = album.strip()
+        genero = genero.strip()
+
+        if not nombre or not artista or not album or not genero:
+            st.error(
+                "Nombre, artista, álbum y género son obligatorios."
+            )
+        else:
+            nuevo_id = f"nuevo_{uuid4().hex}"
+
+            fila = {}
+
+            for columna in df.columns:
+                if pd.api.types.is_numeric_dtype(df[columna]):
+                    fila[columna] = pd.NA
+                else:
+                    fila[columna] = ""
+
+            fila.update(
+                {
+                    "track_id": nuevo_id,
+                    "track_name": nombre,
+                    "artists": artista,
+                    "album_name": album,
+                    "track_genre": genero,
+                    "popularity": int(popularidad),
+                    "explicit": bool(explicit),
+                    "danceability": float(danceability),
+                    "energy": float(energy),
+                }
+            )
+
+            nuevo_df = pd.concat(
+                [
+                    df,
+                    pd.DataFrame([fila]),
+                ],
+                ignore_index=True,
+            )
+
+            nuevo_df = optimizar_tipos(nuevo_df)
+
+            st.session_state["df"] = nuevo_df
+
+            # Guardamos inmediatamente para que la nueva canción
+            # no se pierda al reiniciar la aplicación.
+            if guardar_datos(nuevo_df):
+                st.success(
+                    f"✅ '{nombre}' fue agregada correctamente."
+                )
+                st.rerun()
+
+with tabs[3]:
+    st.subheader("✏️ Consultar, modificar o eliminar")
+
+    busqueda_edicion = st.text_input(
+        "Buscar canción, artista o álbum",
+        key="busqueda_edicion",
+    )
+
+    if busqueda_edicion.strip():
+        resultados = aplicar_filtros(
+            df,
+            Filtros(texto=busqueda_edicion),
+        ).head(MAX_RESULTADOS_SELECTOR)
+
+    else:
+        resultados = df.head(MAX_RESULTADOS_SELECTOR)
+
+    if resultados.empty:
+        st.info("No se encontraron canciones.")
+    else:
+        opciones = {
+            f"{fila['track_name']} — {fila['artists']} [{fila['track_id']}]":
+                str(fila["track_id"])
+            for _, fila in resultados.iterrows()
+        }
+
+        etiqueta = st.selectbox(
+            "Selecciona una canción",
+            list(opciones.keys()),
+            key="editar_cancion",
+        )
+
+        track_id_edicion = opciones[etiqueta]
+        cancion = obtener_cancion(
+            df,
+            track_id_edicion,
+        )
+
+        if cancion is not None:
+            tarjeta_cancion(cancion)
+
+            with st.form("form_edicion_v2"):
+                c1, c2 = st.columns(2)
+
+                nuevo_nombre = c1.text_input(
+                    "Nombre",
+                    value=str(cancion["track_name"]),
+                )
+
+                nuevo_artista = c2.text_input(
+                    "Artista",
+                    value=str(cancion["artists"]),
+                )
+
+                nuevo_album = c1.text_input(
+                    "Álbum",
+                    value=str(cancion["album_name"]),
+                )
+
+                nuevo_genero = c2.text_input(
+                    "Género",
+                    value=str(cancion["track_genre"]),
+                )
+
+                nuevo_pop = c1.number_input(
+                    "Popularidad",
+                    0,
+                    100,
+                    int(cancion["popularity"]),
+                )
+
+                nuevo_explicit = c2.checkbox(
+                    "Contenido explícito",
+                    value=bool(cancion["explicit"]),
+                )
+
+                nuevo_dance = c1.slider(
+                    "Danceability",
+                    0.0,
+                    1.0,
+                    float(cancion["danceability"]),
+                    0.01,
+                )
+
+                nuevo_energy = c2.slider(
+                    "Energy",
+                    0.0,
+                    1.0,
+                    float(cancion["energy"]),
+                    0.01,
+                )
+
+                guardar_edicion = st.form_submit_button(
+                    "💾 Guardar modificación",
+                    use_container_width=True,
+                )
+
+            if guardar_edicion:
+                idx = df.index[
+                    df["track_id"].astype(str).eq(
+                        str(track_id_edicion)
+                    )
+                ]
+
+                if len(idx):
+                    indice = idx[0]
+
+                    df.at[indice, "track_name"] = nuevo_nombre.strip()
+                    df.at[indice, "artists"] = nuevo_artista.strip()
+                    df.at[indice, "album_name"] = nuevo_album.strip()
+                    df.at[indice, "track_genre"] = nuevo_genero.strip()
+                    df.at[indice, "popularity"] = int(nuevo_pop)
+                    df.at[indice, "explicit"] = bool(nuevo_explicit)
+                    df.at[indice, "danceability"] = float(nuevo_dance)
+                    df.at[indice, "energy"] = float(nuevo_energy)
+
+                    df = optimizar_tipos(df)
+                    st.session_state["df"] = df
+
+                    if guardar_datos(df):
+                        st.success("✅ Canción modificada.")
+                        st.rerun()
+
+            st.divider()
+
+            st.subheader("🗑️ Eliminar canción")
+
+            confirmar = st.checkbox(
+                "Confirmo que quiero eliminar esta canción.",
+                key=f"confirmar_eliminar_{track_id_edicion}",
+            )
+
+            if st.button(
+                "🗑️ Eliminar definitivamente",
+                disabled=not confirmar,
+                use_container_width=True,
+            ):
+                df = df[
+                    ~df["track_id"].astype(str).eq(
+                        str(track_id_edicion)
+                    )
+                ].reset_index(drop=True)
+
+                st.session_state["df"] = df
+
+                sincronizar_estructuras(df)
+
+                if guardar_datos(df):
+                    st.success("Canción eliminada correctamente.")
+                    st.rerun()
+
+with tabs[4]:
+    st.subheader("🎧 Biblioteca")
+
+    st.caption(
+        "Las playlists, el historial y la cola almacenan track_id. "
+        "El catálogo sigue siendo la única fuente de verdad."
+    )
+
+    busqueda_biblioteca = st.text_input(
+        "Buscar canción o artista",
+        key="busqueda_biblioteca_v2",
+    )
+
+    if busqueda_biblioteca.strip():
+        resultados_biblioteca = aplicar_filtros(
+            df,
+            Filtros(texto=busqueda_biblioteca),
+        ).head(MAX_RESULTADOS_SELECTOR)
+    else:
+        resultados_biblioteca = df.head(MAX_RESULTADOS_SELECTOR)
+
+    if resultados_biblioteca.empty:
+        st.warning("No se encontraron canciones.")
+        track_id_seleccionado = None
+    else:
+        opciones = {
+            f"{fila['track_name']} — {fila['artists']}":
+                str(fila["track_id"])
+            for _, fila in resultados_biblioteca.iterrows()
+        }
+
+        etiqueta = st.selectbox(
+            "Selecciona una canción",
+            list(opciones.keys()),
+            key="cancion_biblioteca_v2",
+        )
+
+        track_id_seleccionado = opciones[etiqueta]
+
+    if track_id_seleccionado:
+        cancion_seleccionada = obtener_cancion(
+            df,
+            track_id_seleccionado,
+        )
+
+        if cancion_seleccionada is not None:
+            tarjeta_cancion(cancion_seleccionada)
+
+            st.subheader("🎵 Reproductor")
+
+            if st.button(
+                "▶️ Reproducir seleccionada",
+                use_container_width=True,
+            ):
+                st.session_state["reproductor_actual"] = (
+                    track_id_seleccionado
+                )
+                st.session_state["historial"].apilar(
+                    track_id_seleccionado
+                )
+                st.rerun()
+
+            actual = st.session_state.get(
+                "reproductor_actual"
+            )
+
+            if actual:
+                mostrar_reproductor(
+                    df,
+                    str(actual),
+                )
+
+            online_actual = st.session_state.get(
+                "spotify_online_actual"
+            )
+
+            if online_actual:
+                st.divider()
+                st.subheader("🌐 Reproducción online")
+                mostrar_reproductor_online(online_actual)
+
+                if st.button(
+                    "✖️ Cerrar reproducción online",
+                    use_container_width=True,
+                    key="cerrar_online_actual_biblioteca",
+                ):
+                    st.session_state["spotify_online_actual"] = None
+                    st.rerun()
+
+                if st.button(
+                    "➕ Importar esta canción al catálogo",
+                    use_container_width=True,
+                    key="importar_online_actual",
+                ):
+                    nuevo_df, agregado = importar_resultado_spotify(
+                        df,
+                        online_actual,
+                    )
+
+                    if agregado and guardar_datos(nuevo_df):
+                        st.session_state["df"] = nuevo_df
+                        st.session_state["spotify_online_actual"] = None
+                        st.success("Canción importada correctamente.")
+                        st.rerun()
+                    else:
+                        st.info("La canción ya estaba en el catálogo.")
+
+            st.divider()
+
+            st.subheader("📚 Playlists")
+
+            p1, p2 = st.columns(2)
+
+            with p1:
+                nuevo_nombre_playlist = st.text_input(
+                    "Nueva playlist",
+                    key="nueva_playlist_v2",
+                )
+
+                if st.button(
+                    "➕ Crear playlist",
+                    use_container_width=True,
+                ):
+                    nombre_playlist = nuevo_nombre_playlist.strip()
+
+                    if not nombre_playlist:
+                        st.warning(
+                            "Escribe un nombre para la playlist."
+                        )
+
+                    elif nombre_playlist in st.session_state["playlists"]:
+                        st.warning(
+                            "Ya existe una playlist con ese nombre."
+                        )
+
+                    else:
+                        st.session_state["playlists"][nombre_playlist] = []
+                        st.session_state["listas_enlazadas"][nombre_playlist] = ListaEnlazada()
+
+                        st.success(
+                            f"Playlist '{nombre_playlist}' creada."
+                        )
+                        st.rerun()
+
+            playlist_elegida = st.selectbox(
+                "Playlist",
+                list(st.session_state["playlists"].keys()),
+                key="playlist_elegida_v2",
+            )
+
+            playlist_ids = st.session_state["playlists"][playlist_elegida]
+
+            b1, b2, b3 = st.columns(3)
+
+            with b1:
+                if st.button(
+                    "➕ Agregar",
+                    use_container_width=True,
+                ):
+                    if track_id_seleccionado in playlist_ids:
+                        st.info(
+                            "La canción ya está en esta playlist."
+                        )
+                    else:
+                        playlist_ids.append(
+                            track_id_seleccionado
+                        )
+                        st.session_state["listas_enlazadas"][playlist_elegida].agregar(
+                            track_id_seleccionado
+                        )
+                        st.success(
+                            "Canción agregada."
+                        )
+                        st.rerun()
+
+            with b2:
+                if st.button(
+                    "🗑️ Quitar última",
+                    disabled=not playlist_ids,
+                    use_container_width=True,
+                ):
+                    playlist_ids.pop()
+
+                    st.session_state["listas_enlazadas"][playlist_elegida].quitar_ultimo()
+
+                    st.success(
+                        "Última canción eliminada."
+                    )
+                    st.rerun()
+
+            with b3:
+                puede_eliminar = playlist_elegida != "Favoritos"
+
+                if st.button(
+                    "🗑️ Eliminar playlist",
+                    disabled=not puede_eliminar,
+                    use_container_width=True,
+                ):
+                    del st.session_state["playlists"][playlist_elegida]
+                    del st.session_state["listas_enlazadas"][playlist_elegida]
+
+                    st.success(
+                        f"Playlist '{playlist_elegida}' eliminada."
+                    )
+                    st.rerun()
+
+            st.markdown(
+                f"**Contenido de {playlist_elegida} "
+                f"({len(playlist_ids)} canciones)**"
+            )
+
+            if playlist_ids:
+                filas_playlist = []
+
+                for numero, track_id in enumerate(
+                    playlist_ids,
+                    start=1,
+                ):
+                    cancion = obtener_cancion(
+                        df,
+                        track_id,
+                    )
+
+                    if cancion is not None:
+                        filas_playlist.append(
+                            {
+                                "N.º": numero,
+                                "Canción": cancion["track_name"],
+                                "Artista": cancion["artists"],
+                                "Álbum": cancion["album_name"],
+                            }
+                        )
+
+                if filas_playlist:
+                    st.dataframe(
+                        pd.DataFrame(filas_playlist),
+                        hide_index=True,
+                        width="stretch",
+                    )
+            else:
+                st.info(
+                    "Esta playlist todavía está vacía."
+                )
+
+            st.divider()
+
+            st.subheader("↩️ Historial — Pila LIFO")
+
+            historial_ids = st.session_state["historial"].mostrar()
+
+            if historial_ids:
+                historial_filas = []
+
+                for numero, track_id in enumerate(
+                    historial_ids,
+                    start=1,
+                ):
+                    cancion = obtener_cancion(
+                        df,
+                        track_id,
+                    )
+
+                    if cancion is not None:
+                        historial_filas.append(
+                            {
+                                "N.º": numero,
+                                "Canción": cancion["track_name"],
+                                "Artista": cancion["artists"],
+                            }
+                        )
+
+                st.dataframe(
+                    pd.DataFrame(historial_filas),
+                    hide_index=True,
+                    width="stretch",
+                )
+
+                if st.button(
+                    "↩️ Deshacer última reproducción",
+                    use_container_width=True,
+                ):
+                    st.session_state["historial"].desapilar()
+                    st.rerun()
+            else:
+                st.info("El historial está vacío.")
+
+            st.divider()
+
+            st.subheader("⏭️ Cola de reproducción — FIFO")
+
+            cola_ids = st.session_state["cola_reproduccion"].mostrar()
+
+            q1, q2, q3 = st.columns(3)
+
+            with q1:
+                if st.button(
+                    "➕ Agregar a cola",
+                    use_container_width=True,
+                ):
+                    st.session_state["cola_reproduccion"].encolar(
+                        track_id_seleccionado
+                    )
+                    st.success(
+                        "Canción agregada a la cola."
+                    )
+                    st.rerun()
+
+            with q2:
+                if st.button(
+                    "▶️ Siguiente",
+                    disabled=not cola_ids,
+                    use_container_width=True,
+                ):
+                    siguiente = (
+                        st.session_state["cola_reproduccion"]
+                        .desencolar()
+                    )
+
+                    if siguiente:
+                        st.session_state["reproductor_actual"] = siguiente
+                        st.session_state["historial"].apilar(siguiente)
+
+                    st.rerun()
+
+            with q3:
+                if st.button(
+                    "🧹 Vaciar",
+                    disabled=not cola_ids,
+                    use_container_width=True,
+                ):
+                    st.session_state["cola_reproduccion"] = Cola()
+                    st.rerun()
+
+            cola_ids = st.session_state["cola_reproduccion"].mostrar()
+
+            if cola_ids:
+                cola_filas = []
+
+                for numero, track_id in enumerate(
+                    cola_ids,
+                    start=1,
+                ):
+                    cancion = obtener_cancion(
+                        df,
+                        track_id,
+                    )
+
+                    if cancion is not None:
+                        cola_filas.append(
+                            {
+                                "Posición": numero,
+                                "Canción": cancion["track_name"],
+                                "Artista": cancion["artists"],
+                            }
+                        )
+
+                st.dataframe(
+                    pd.DataFrame(cola_filas),
+                    hide_index=True,
+                    width="stretch",
+                )
+            else:
+                st.info("La cola de reproducción está vacía.")
+
+            st.divider()
+
+            st.subheader("🔗 Lista enlazada")
+
+            lista = st.session_state["listas_enlazadas"][playlist_elegida]
+
+            nodos = lista.mostrar()
+
+            if nodos:
+                cadena = " → ".join(
+                    [
+                        (
+                            obtener_cancion(df, track_id)["track_name"]
+                            if obtener_cancion(df, track_id) is not None
+                            else "[eliminada]"
+                        )
+                        for track_id in nodos
+                    ]
+                )
+
+                st.code(
+                    "CABEZA → " + cadena + " → None",
+                    language="text",
+                )
+
+                st.caption(
+                    f"Nodos: {lista.longitud} · "
+                    f"Agregado al final: O(1) · "
+                    f"Búsqueda: O(n)"
+                )
+            else:
+                st.info(
+                    "La lista enlazada está vacía."
+                )
+
+    else:
+        st.info(
+            "Selecciona una canción para comenzar."
+        )
+
+with tabs[5]:
+    st.subheader("🌐 Buscar en Spotify")
+
+    online_actual = st.session_state.get(
+        "spotify_online_actual"
+    )
+
+    if online_actual:
+        st.success("🎧 Reproduciendo resultado online.")
+        mostrar_reproductor_online(online_actual)
+
+        if st.button(
+            "✖️ Cerrar reproductor online",
+            key="cerrar_reproductor_online_tab",
+        ):
+            st.session_state["spotify_online_actual"] = None
+            st.rerun()
+
+        st.divider()
+
+    st.caption(
+        "Busca primero en tu catálogo y, si no aparece, "
+        "consulta el catálogo online de Spotify."
+    )
+
+    consulta_online = st.text_input(
+        "🔎 Canción, artista o álbum",
+        value=(
+            texto.strip()
+            if texto.strip() and filtrado.empty
+            else st.session_state.get(
+                "consulta_spotify_anterior",
+                "",
+            )
+        ),
+        placeholder="Ejemplo: Blinding Lights The Weeknd",
+        key="consulta_spotify_online",
+    )
+
+    client_id, client_secret = obtener_credenciales_spotify()
+
+    if consulta_online.strip():
+        if client_id and client_secret:
+            token_spotify = obtener_token_spotify(
+                client_id,
+                client_secret,
+            )
+
+            if token_spotify:
+                if st.button(
+                    "🔎 Buscar dentro de la app",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    consulta_limpia = consulta_online.strip()
+
+                    with st.spinner(
+                        f"🌐 Buscando «{consulta_limpia}» en Spotify..."
+                    ):
+                        st.session_state[
+                            "resultados_spotify_online"
+                        ] = buscar_canciones_spotify(
+                            consulta_limpia,
+                            token_spotify,
+                        )
+
+                    st.session_state[
+                        "consulta_spotify_anterior"
+                    ] = consulta_limpia
+
+                resultados_online = st.session_state.get(
+                    "resultados_spotify_online",
+                    [],
+                )
+
+                if resultados_online:
+                    st.success(
+                        f"Encontradas {len(resultados_online)} canciones."
+                    )
+
+                    for numero, resultado in enumerate(
+                        resultados_online,
+                        start=1,
+                    ):
+                        mostrar_resultado_spotify(
+                            df,
+                            resultado,
+                            numero,
+                        )
+                        st.divider()
+                elif "resultados_spotify_online" in st.session_state:
+                    st.info(
+                        "Spotify no devolvió resultados para esa búsqueda."
+                    )
+            else:
+                st.error(
+                    "No se pudo obtener el token. "
+                    "Revisa las credenciales."
+                )
+        else:
+            st.warning(
+                "Configura Client ID y Client Secret en "
+                "la barra lateral para habilitar la búsqueda "
+                "directamente dentro de la aplicación."
+            )
+
+    if texto.strip() and filtrado.empty:
+        st.divider()
+        st.subheader(
+            f"🌐 No está en tu CSV: «{texto}»"
+        )
+
+        if busqueda_online_respaldo:
+            st.success(
+                "La búsqueda local no encontró coincidencias, "
+                "pero Spotify sí encontró resultados."
+            )
+
+            for numero, resultado in enumerate(
+                busqueda_online_respaldo,
+                start=1,
+            ):
+                mostrar_resultado_spotify(
+                    df,
+                    resultado,
+                    numero,
+                )
+                st.divider()
+        else:
+            st.info(
+                "No hay resultados automáticos. "
+                "Configura Spotify Web API en la barra lateral."
+            )
+
+with tabs[6]:
+    st.subheader("📈 Estadísticas y análisis")
+
+    if filtrado.empty:
+        st.info("No hay datos para analizar.")
+    else:
+        e1, e2, e3, e4 = st.columns(4)
+
+        e1.metric(
+            "⭐ Popularidad media",
+            f"{filtrado['popularity'].mean():.1f}",
+        )
+
+        e2.metric(
+            "🏆 Popularidad máxima",
+            f"{int(filtrado['popularity'].max())}",
+        )
+
+        e3.metric(
+            "💃 Danceability",
+            f"{filtrado['danceability'].mean():.2f}",
+        )
+
+        e4.metric(
+            "⚡ Energy",
+            f"{filtrado['energy'].mean():.2f}",
+        )
+
+        st.divider()
+
+        st.subheader("🎼 Popularidad promedio por género")
+
+        por_genero = (
+            filtrado.groupby("track_genre")["popularity"]
+            .mean()
+            .sort_values(ascending=False)
+            .head(15)
+            .sort_values()
+        )
+
+        if PLOTLY_DISPONIBLE:
+            fig = px.bar(
+                por_genero,
+                x=por_genero.values,
+                y=por_genero.index,
+                orientation="h",
+                labels={
+                    "x": "Popularidad promedio",
+                    "y": "Género",
+                },
+                title="Top géneros por popularidad",
+            )
+
+            fig.update_layout(
+                height=520,
+                template="plotly_dark",
+            )
+
+            st.plotly_chart(
+                fig,
+                use_container_width=True,
+            )
+        else:
+            st.bar_chart(por_genero)
+
+        st.subheader("🎧 Perfil musical del filtro actual")
+
+        perfil_columnas = [
+            "danceability",
+            "energy",
+            "valence",
+            "acousticness",
+            "instrumentalness",
+            "speechiness",
+            "liveness",
+        ]
+
+        disponibles = [
+            columna
+            for columna in perfil_columnas
+            if columna in filtrado.columns
+        ]
+
+        perfil = (
+            filtrado[disponibles]
+            .mean()
+            .sort_values(ascending=False)
+        )
+
+        if PLOTLY_DISPONIBLE:
+            fig_perfil = px.bar(
+                x=perfil.values,
+                y=perfil.index,
+                orientation="h",
+                labels={
+                    "x": "Promedio",
+                    "y": "Característica",
+                },
+                title="Características musicales promedio",
+            )
+
+            fig_perfil.update_layout(
+                height=420,
+                template="plotly_dark",
+            )
+
+            st.plotly_chart(
+                fig_perfil,
+                use_container_width=True,
+            )
+        else:
+            st.bar_chart(perfil)
+
+        st.subheader("🔬 Relación entre características")
+
+        if PLOTLY_DISPONIBLE:
+            opciones_x = [
+                columna
+                for columna in COLUMNAS_NUM
+                if columna in filtrado.columns
+            ]
+
+            x = st.selectbox(
+                "Variable X",
+                opciones_x,
+                index=opciones_x.index("energy")
+                if "energy" in opciones_x
+                else 0,
+            )
+
+            y = st.selectbox(
+                "Variable Y",
+                opciones_x,
+                index=opciones_x.index("danceability")
+                if "danceability" in opciones_x
+                else min(1, len(opciones_x) - 1),
+            )
+
+            # Para no mandar cientos de miles de puntos al navegador,
+            # limitamos la muestra visual.
+            muestra = filtrado[[x, y, "track_genre"]].dropna()
+
+            if len(muestra) > 5000:
+                muestra = muestra.sample(
+                    5000,
+                    random_state=42,
+                )
+
+            fig_scatter = px.scatter(
+                muestra,
+                x=x,
+                y=y,
+                color="track_genre",
+                hover_data=["track_genre"],
+                title=f"{x} vs {y}",
+                opacity=0.65,
+            )
+
+            fig_scatter.update_layout(
+                height=600,
+                template="plotly_dark",
+            )
+
+            st.plotly_chart(
+                fig_scatter,
+                use_container_width=True,
+            )
+
+        with st.expander("📊 Resumen estadístico"):
+            principales = [
+                columna
+                for columna in [
+                    "popularity",
+                    "danceability",
+                    "energy",
+                    "valence",
+                    "tempo",
+                    "loudness",
+                ]
+                if columna in filtrado.columns
+            ]
+
+            resumen = (
+                filtrado[principales]
+                .describe()
+                .T[
+                    [
+                        "mean",
+                        "std",
+                        "min",
+                        "50%",
+                        "max",
+                    ]
+                ]
+                .round(2)
+            )
+
+            resumen.columns = [
+                "Promedio",
+                "Desv.",
+                "Mín",
+                "Mediana",
+                "Máx",
+            ]
+
+            st.dataframe(
+                resumen,
+                width="stretch",
+            )
+
+        with st.expander("🔗 Matriz de correlación"):
+            columnas_corr = [
+                columna
+                for columna in COLUMNAS_NUM
+                if columna in filtrado.columns
+            ]
+
+            st.dataframe(
+                filtrado[columnas_corr]
+                .corr()
+                .round(2),
+                width="stretch",
+            )
+
+st.divider()
+
+st.caption(
+    "🎵 Reproductor de Música· "
+    "Arquitectura optimizada · "
+    "Pandas + Streamlit"
+)
